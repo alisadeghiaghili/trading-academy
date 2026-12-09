@@ -1,8 +1,41 @@
-"""Backtesting engine."""
+"""Backtesting engine.
+
+Fill model (post-audit, no lookahead):
+-------------------------------------
+* The strategy is called once per bar and receives market data containing
+  ONLY bars strictly BEFORE the current bar; the orders it returns are
+  executed at the CURRENT bar's open.
+* MARKET orders fill at the current bar's open, adjusted by slippage
+  (buy: open * (1 + slippage); sell: open * (1 - slippage)). Slippage is
+  applied exactly once, at fill time, and is baked into the fill price.
+* LIMIT orders: a buy limit fills at min(bar_open, limit_price) when the
+  bar's low <= limit; a sell limit fills at max(bar_open, limit) when the
+  bar's high >= limit. Limit fills execute at the limit price (or a more
+  favorable open) and carry no slippage.
+* STOP orders arm on the bar AFTER placement and trigger on any later bar
+  where price crosses the stop (buy stop: bar high >= stop_price; sell
+  stop: bar low <= stop_price), filling at that bar's open with slippage.
+  Untriggered stops expire when the run ends.
+* STOP_LIMIT orders are not supported and are never filled.
+* Commission is charged separately on both legs (entry and exit) and is
+  included in Trade.pnl; slippage is never re-applied to costs.
+
+Annualization:
+--------------
+Metrics are annualized from ``bar_minutes`` (minutes per bar; callers pass
+e.g. 60 for '1h', 1440 for '1d', 15 for '15m'):
+
+    periods_per_year = 365 * 24 * 60 / bar_minutes
+
+periods_per_year is used for the annualized return, Sharpe (per-bar std *
+sqrt(periods_per_year)), Sortino and Calmar ratios.
+
+This is an educational backtesting engine; results are not investment advice.
+"""
 
 import numpy as np
 import pandas as pd
-from typing import Dict, List, Optional, Callable, Any
+from typing import Dict, List, Optional, Callable, Any, Tuple
 from dataclasses import dataclass, field
 from enum import Enum
 from datetime import datetime, timezone
@@ -44,6 +77,8 @@ class Position:
     current_price: float = 0.0
     unrealized_pnl: float = 0.0
     realized_pnl: float = 0.0
+    entry_time: Optional[datetime] = None
+    fees_paid: float = 0.0
 
     def update_price(self, price: float) -> None:
         """Update current price and unrealized PnL."""
@@ -53,7 +88,14 @@ class Position:
 
 @dataclass
 class Trade:
-    """Completed trade record."""
+    """Completed trade record.
+
+    ``side`` is the side of the order that CLOSED the position (SELL for a
+    normal or forced close of a long position). ``entry_time`` / ``exit_time``
+    are the actual timestamps of the entry and exit fills, so durations are
+    meaningful. ``entry_price`` / ``exit_price`` already include slippage
+    (applied once, at fill time); ``commission`` covers both legs.
+    """
 
     symbol: str
     side: OrderSide
@@ -80,17 +122,31 @@ class BacktestResult:
     equity_curve: pd.Series = field(default_factory=pd.Series)
     drawdown_curve: pd.Series = field(default_factory=pd.Series)
     metrics: Dict[str, float] = field(default_factory=dict)
+    bar_minutes: float = 60.0
+
+    @property
+    def periods_per_year(self) -> float:
+        """Bars per year implied by ``bar_minutes`` (365*24*60/bar_minutes)."""
+        if self.bar_minutes <= 0:
+            return float("nan")
+        return 365.0 * 24.0 * 60.0 / self.bar_minutes
 
     def __post_init__(self):
         if isinstance(self.equity_curve, pd.Series) and len(self.equity_curve) > 0:
             self._calculate_metrics()
 
     def _calculate_metrics(self) -> None:
-        """Calculate performance metrics."""
+        """Calculate performance metrics.
+
+        Annualization uses ``periods_per_year`` derived from ``bar_minutes``
+        (see module docstring) instead of assuming every bar is a day.
+        """
         returns = self.equity_curve.pct_change().dropna()
 
         if len(returns) == 0:
             return
+
+        periods_per_year = self.periods_per_year
 
         # Basic metrics
         self.metrics["total_trades"] = len(self.trades)
@@ -108,16 +164,16 @@ class BacktestResult:
 
         # Return metrics
         self.metrics["total_return"] = self.total_return_pct
-        self.metrics["annualized_return"] = (1 + self.total_return_pct) ** (252 / len(self.equity_curve)) - 1 if len(self.equity_curve) > 0 else 0
+        self.metrics["annualized_return"] = (1 + self.total_return_pct) ** (periods_per_year / len(self.equity_curve)) - 1 if len(self.equity_curve) > 0 else 0
 
         # Risk metrics
-        volatility = returns.std() * np.sqrt(252)
+        volatility = returns.std() * np.sqrt(periods_per_year)
         downside_returns = returns[returns < 0]
-        downside_vol = downside_returns.std() * np.sqrt(252) if len(downside_returns) > 0 else 0
+        downside_vol = downside_returns.std() * np.sqrt(periods_per_year) if len(downside_returns) > 0 else 0
 
-        excess_returns = returns - 0.02 / 252
-        self.metrics["sharpe_ratio"] = excess_returns.mean() / returns.std() * np.sqrt(252) if returns.std() > 0 else 0
-        self.metrics["sortino_ratio"] = excess_returns.mean() / downside_vol * np.sqrt(252) if downside_vol > 0 else 0
+        excess_returns = returns - 0.02 / periods_per_year
+        self.metrics["sharpe_ratio"] = excess_returns.mean() / returns.std() * np.sqrt(periods_per_year) if returns.std() > 0 else 0
+        self.metrics["sortino_ratio"] = excess_returns.mean() / downside_returns.std() * np.sqrt(periods_per_year) if len(downside_returns) > 0 and downside_returns.std() > 0 else 0
 
         # Drawdown
         cumulative = (1 + returns).cumprod()
@@ -148,7 +204,7 @@ class BacktestResult:
 
 
 class BacktestEngine:
-    """Vectorized backtesting engine."""
+    """Event-driven backtesting engine with a documented, lookahead-free fill model."""
 
     def __init__(
         self,
@@ -156,26 +212,43 @@ class BacktestEngine:
         commission: float = 0.001,
         slippage: float = 0.0005,
         margin_requirement: float = 1.0,
+        bar_minutes: int = 60,
     ):
         """Initialize backtest engine.
 
         Args:
             initial_capital: Starting capital.
             commission: Commission rate (e.g., 0.001 for 0.1%).
-            slippage: Slippage rate.
+            slippage: Slippage rate (applied once, at fill time).
             margin_requirement: Margin requirement (1.0 = no leverage).
+            bar_minutes: Minutes per bar, used to annualize metrics
+                (e.g. 60 for '1h', 1440 for '1d', 15 for '15m').
         """
         self.initial_capital = initial_capital
         self.commission = commission
         self.slippage = slippage
         self.margin_requirement = margin_requirement
+        self.bar_minutes = bar_minutes
 
-        # State
-        self.capital = initial_capital
+        self._reset_state()
+
+    def _reset_state(self) -> None:
+        """Reset per-run state (engine is reusable across runs)."""
+        self.capital = self.initial_capital
         self.positions: Dict[str, Position] = {}
         self.trades: List[Trade] = []
-        self.equity_curve: List[float] = [initial_capital]
-        self.timestamps: List[datetime] = []
+        self._equity_points: List[Tuple[datetime, float]] = []
+        self._pending_stops: List[Tuple[Order, int]] = []
+
+    @property
+    def equity_curve(self) -> List[float]:
+        """Equity values recorded once per bar (read-only view of run state)."""
+        return [equity for _, equity in self._equity_points]
+
+    @property
+    def timestamps(self) -> List[datetime]:
+        """Bar timestamps matching ``equity_curve`` (read-only view)."""
+        return [timestamp for timestamp, _ in self._equity_points]
 
     def run(
         self,
@@ -186,8 +259,13 @@ class BacktestEngine:
     ) -> BacktestResult:
         """Run backtest.
 
+        The strategy receives, for every bar, market data containing only
+        bars STRICTLY BEFORE the current bar (no lookahead); orders it
+        returns execute at the current bar's open (see module docstring).
+
         Args:
-            data: Dict of symbol -> OHLCV DataFrame with DatetimeIndex.
+            data: Dict of symbol -> OHLCV DataFrame with DatetimeIndex and
+                open/high/low/close/volume columns (no duplicate timestamps).
             strategy: Function(data, current_idx, engine) -> List[Order].
             start_idx: Start index.
             end_idx: End index (None for all).
@@ -208,49 +286,65 @@ class BacktestEngine:
 
         common_index = common_index[start_idx:end_idx]
 
+        if len(common_index) == 0:
+            raise ValueError("Empty backtest window")
+
+        self._reset_state()
+
         for i, timestamp in enumerate(common_index):
             current_idx = start_idx + i
 
-            # Update position prices
+            # 1) Pending stop orders may trigger on bars AFTER placement.
+            self._check_pending_stops(timestamp, i, data)
+
+            # 2) Strategy sees only bars strictly before the current bar.
+            if i == 0:
+                current_data = {symbol: df.iloc[:0] for symbol, df in data.items()}
+            else:
+                prev_ts = common_index[i - 1]
+                current_data = {symbol: df.loc[:prev_ts] for symbol, df in data.items()}
+
+            # 3) Generate orders and execute them at the current bar's open.
+            orders = strategy(current_data, current_idx, self)
+            for order in orders:
+                self._execute_order(order, timestamp, i, data)
+
+            # 4) Mark positions to market at the close and record the equity
+            #    point for this bar (first point is seeded at the first bar).
             for symbol, position in self.positions.items():
                 if symbol in data:
-                    price = data[symbol].loc[timestamp, "close"]
-                    position.update_price(price)
+                    position.update_price(data[symbol].loc[timestamp, "close"])
 
-            # Calculate equity
             equity = self.capital + sum(p.unrealized_pnl for p in self.positions.values())
-            self.equity_curve.append(equity)
-            self.timestamps.append(timestamp)
+            self._equity_points.append((timestamp, equity))
 
-            # Get current data slice for strategy
-            current_data = {}
-            for symbol, df in data.items():
-                current_data[symbol] = df.loc[:timestamp]
-
-            # Generate orders
-            orders = strategy(current_data, current_idx, self)
-
-            # Execute orders
-            for order in orders:
-                self._execute_order(order, timestamp, data)
-
-        # Close all positions at end
+        # Close all positions at the final bar's close
         final_timestamp = common_index[-1]
         for symbol, position in list(self.positions.items()):
             if position.quantity != 0:
                 price = data[symbol].loc[final_timestamp, "close"]
                 self._close_position(symbol, price, final_timestamp)
 
-        # Final equity
-        final_equity = self.capital + sum(p.unrealized_pnl for p in self.positions.values())
-        self.equity_curve[-1] = final_equity
+        # Final equity reflects closed positions
+        if self._equity_points:
+            final_equity = self.capital + sum(p.unrealized_pnl for p in self.positions.values())
+            last_ts, _ = self._equity_points[-1]
+            self._equity_points[-1] = (last_ts, final_equity)
 
         return self._create_result()
 
-    def _execute_order(self, order: Order, timestamp: datetime, data: Dict[str, pd.DataFrame]) -> None:
-        """Execute an order."""
+    def _execute_order(self, order: Order, timestamp: datetime, bar_position: int, data: Dict[str, pd.DataFrame]) -> None:
+        """Execute an order at the current bar's open (stops are armed instead)."""
         if order.symbol not in data:
             return
+
+        if order.order_type == OrderType.STOP:
+            # Stop orders arm now and may trigger only on later bars.
+            self._pending_stops.append((order, bar_position))
+            return
+
+        if order.order_type == OrderType.STOP_LIMIT:
+            return  # Not supported by this engine
 
         current_bar = data[order.symbol].loc[timestamp]
         price = self._get_fill_price(order, current_bar)
@@ -258,27 +352,80 @@ class BacktestEngine:
         if price is None:
             return
 
-        # Calculate cost
-        cost = order.quantity * price * (1 + self.commission + self.slippage)
+        self._apply_fill(order, price, timestamp)
+
+    def _check_pending_stops(self, timestamp: datetime, bar_position: int, data: Dict[str, pd.DataFrame]) -> None:
+        """Trigger pending stop orders on bars after placement, at the bar's open."""
+        if not self._pending_stops:
+            return
+
+        still_pending: List[Tuple[Order, int]] = []
+        for order, placed_at in self._pending_stops:
+            if placed_at >= bar_position:
+                still_pending.append((order, placed_at))
+                continue
+            if order.symbol not in data:
+                continue
+            bar = data[order.symbol].loc[timestamp]
+            fill = None
+            if order.side == OrderSide.BUY and order.stop_price is not None and bar["high"] >= order.stop_price:
+                fill = bar["open"] * (1.0 + self.slippage)
+            elif order.side == OrderSide.SELL and order.stop_price is not None and bar["low"] <= order.stop_price:
+                fill = bar["open"] * (1.0 - self.slippage)
+            if fill is None:
+                still_pending.append((order, placed_at))
+            else:
+                self._apply_fill(order, fill, timestamp)
+        self._pending_stops = still_pending
+
+    def _get_fill_price(self, order: Order, bar: pd.Series) -> Optional[float]:
+        """Get fill price based on order type (market/limit fill at the bar's open)."""
+        if order.order_type == OrderType.MARKET:
+            if order.side == OrderSide.BUY:
+                return bar["open"] * (1.0 + self.slippage)
+            return bar["open"] * (1.0 - self.slippage)
+
+        elif order.order_type == OrderType.LIMIT:
+            if order.price is None:
+                return None
+            if order.side == OrderSide.BUY and bar["low"] <= order.price:
+                return min(bar["open"], order.price)
+            elif order.side == OrderSide.SELL and bar["high"] >= order.price:
+                return max(bar["open"], order.price)
+            return None
+
+        return None
+
+    def _apply_fill(self, order: Order, fill_price: float, timestamp: datetime) -> None:
+        """Apply a fill: slippage is already baked into ``fill_price``."""
+        quantity = order.quantity
+        if quantity <= 0:
+            return
 
         if order.side == OrderSide.BUY:
+            cost = quantity * fill_price * (1.0 + self.commission)
             if cost > self.capital * self.margin_requirement:
                 return  # Insufficient capital
 
+            fee = quantity * fill_price * self.commission
             self.capital -= cost
 
-            # Update or create position
             if order.symbol in self.positions:
                 pos = self.positions[order.symbol]
-                total_qty = pos.quantity + order.quantity
-                pos.entry_price = (pos.entry_price * pos.quantity + price * order.quantity) / total_qty
+                total_qty = pos.quantity + quantity
+                pos.entry_price = (pos.entry_price * pos.quantity + fill_price * quantity) / total_qty
                 pos.quantity = total_qty
+                pos.fees_paid += fee
+                if pos.entry_time is None:
+                    pos.entry_time = timestamp
             else:
                 self.positions[order.symbol] = Position(
                     symbol=order.symbol,
-                    quantity=order.quantity,
-                    entry_price=price,
-                    current_price=price,
+                    quantity=quantity,
+                    entry_price=fill_price,
+                    current_price=fill_price,
+                    entry_time=timestamp,
+                    fees_paid=fee,
                 )
 
         elif order.side == OrderSide.SELL:
@@ -286,30 +433,36 @@ class BacktestEngine:
                 return  # No position to sell
 
             pos = self.positions[order.symbol]
-            sell_qty = min(order.quantity, pos.quantity)
+            sell_qty = min(quantity, pos.quantity)
 
             if sell_qty <= 0:
                 return
 
-            proceeds = sell_qty * price * (1 - self.commission - self.slippage)
+            proceeds = sell_qty * fill_price * (1.0 - self.commission)
             self.capital += proceeds
 
-            # Realized PnL
-            realized_pnl = (price - pos.entry_price) * sell_qty
+            # Commission on both legs; slippage is already in the fill prices.
+            exit_fee = sell_qty * fill_price * self.commission
+            entry_fee_per_unit = pos.fees_paid / pos.quantity if pos.quantity > 0 else 0.0
+            allocated_entry_fee = entry_fee_per_unit * sell_qty
+            total_commission = exit_fee + allocated_entry_fee
+            pos.fees_paid -= allocated_entry_fee
+
+            realized_pnl = (fill_price - pos.entry_price) * sell_qty - total_commission
             pos.realized_pnl += realized_pnl
 
-            # Record trade
+            # Record trade with ACTUAL entry/exit times and the closing order's side.
             self.trades.append(Trade(
                 symbol=order.symbol,
-                side=OrderSide.BUY,  # Original side
+                side=order.side,
                 entry_price=pos.entry_price,
-                exit_price=price,
+                exit_price=fill_price,
                 quantity=sell_qty,
-                entry_time=timestamp,  # Simplified
+                entry_time=pos.entry_time if pos.entry_time is not None else timestamp,
                 exit_time=timestamp,
-                pnl=realized_pnl - (sell_qty * price * (self.commission + self.slippage)),
-                pnl_pct=(price - pos.entry_price) / pos.entry_price,
-                commission=sell_qty * price * (self.commission + self.slippage),
+                pnl=realized_pnl,
+                pnl_pct=(fill_price - pos.entry_price) / pos.entry_price if pos.entry_price else 0.0,
+                commission=total_commission,
                 tag=order.tag,
             ))
 
@@ -317,29 +470,8 @@ class BacktestEngine:
             if pos.quantity <= 0:
                 del self.positions[order.symbol]
 
-    def _get_fill_price(self, order: Order, bar: pd.Series) -> Optional[float]:
-        """Get fill price based on order type."""
-        if order.order_type == OrderType.MARKET:
-            return bar["close"] * (1 + self.slippage if order.side == OrderSide.BUY else 1 - self.slippage)
-
-        elif order.order_type == OrderType.LIMIT:
-            if order.side == OrderSide.BUY and order.price <= bar["high"]:
-                return min(order.price, bar["open"])
-            elif order.side == OrderSide.SELL and order.price >= bar["low"]:
-                return max(order.price, bar["open"])
-            return None
-
-        elif order.order_type == OrderType.STOP:
-            if order.side == OrderSide.BUY and order.stop_price <= bar["high"]:
-                return max(order.stop_price, bar["open"])
-            elif order.side == OrderSide.SELL and order.stop_price >= bar["low"]:
-                return min(order.stop_price, bar["open"])
-            return None
-
-        return None
-
     def _close_position(self, symbol: str, price: float, timestamp: datetime) -> None:
-        """Close a position completely."""
+        """Close a position completely at the end of the run (forced sell)."""
         if symbol not in self.positions:
             return
 
@@ -347,85 +479,181 @@ class BacktestEngine:
         if pos.quantity == 0:
             return
 
-        proceeds = pos.quantity * price * (1 - self.commission - self.slippage)
+        fill_price = price * (1.0 - self.slippage)  # Forced close is a sell
+        proceeds = pos.quantity * fill_price * (1.0 - self.commission)
         self.capital += proceeds
 
-        realized_pnl = (price - pos.entry_price) * pos.quantity
+        exit_fee = pos.quantity * fill_price * self.commission
+        entry_fee_per_unit = pos.fees_paid / pos.quantity if pos.quantity > 0 else 0.0
+        allocated_entry_fee = entry_fee_per_unit * pos.quantity
+        total_commission = exit_fee + allocated_entry_fee
+
+        realized_pnl = (fill_price - pos.entry_price) * pos.quantity - total_commission
         pos.realized_pnl += realized_pnl
 
         self.trades.append(Trade(
             symbol=symbol,
-            side=OrderSide.BUY,
+            side=OrderSide.SELL,
             entry_price=pos.entry_price,
-            exit_price=price,
+            exit_price=fill_price,
             quantity=pos.quantity,
-            entry_time=timestamp,
+            entry_time=pos.entry_time if pos.entry_time is not None else timestamp,
             exit_time=timestamp,
-            pnl=realized_pnl - (pos.quantity * price * (self.commission + self.slippage)),
-            pnl_pct=(price - pos.entry_price) / pos.entry_price,
-            commission=pos.quantity * price * (self.commission + self.slippage),
+            pnl=realized_pnl,
+            pnl_pct=(fill_price - pos.entry_price) / pos.entry_price if pos.entry_price else 0.0,
+            commission=total_commission,
             tag="forced_close",
         ))
 
         del self.positions[symbol]
 
-    def _create_result(self) -> BacktestResult:
-        """Create backtest result object."""
-        equity_series = pd.Series(self.equity_curve, index=self.timestamps)
+    def _create_result(self) -> "BacktestResult":
+        """Create backtest result object from recorded (timestamp, equity) pairs."""
+        timestamps = [ts for ts, _ in self._equity_points]
+        values = [equity for _, equity in self._equity_points]
+
+        if timestamps:
+            equity_series = pd.Series(values, index=timestamps, dtype=float)
+            final_capital = values[-1]
+        else:
+            equity_series = pd.Series(dtype=float)
+            final_capital = self.initial_capital
 
         return BacktestResult(
             initial_capital=self.initial_capital,
-            final_capital=self.equity_curve[-1],
-            total_return=self.equity_curve[-1] - self.initial_capital,
-            total_return_pct=(self.equity_curve[-1] - self.initial_capital) / self.initial_capital,
+            final_capital=final_capital,
+            total_return=final_capital - self.initial_capital,
+            total_return_pct=(final_capital - self.initial_capital) / self.initial_capital if self.initial_capital else 0.0,
             trades=self.trades,
             equity_curve=equity_series,
             drawdown_curve=self._calculate_drawdown(equity_series),
+            bar_minutes=self.bar_minutes,
         )
 
     def _calculate_drawdown(self, equity: pd.Series) -> pd.Series:
         """Calculate drawdown series."""
+        if len(equity) == 0:
+            return pd.Series(dtype=float)
         running_max = equity.expanding().max()
         return (equity - running_max) / running_max
 
 
+def _aggregate_fold_metrics(folds: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Aggregate metrics across walk-forward folds."""
+    if not folds:
+        return {}
+
+    results = [fold["result"] for fold in folds]
+    total_trades = sum(len(r.trades) for r in results)
+    wins = sum(1 for r in results for t in r.trades if t.pnl > 0)
+
+    return {
+        "num_folds": len(folds),
+        "total_trades": total_trades,
+        "win_rate": wins / total_trades if total_trades else 0.0,
+        "mean_total_return_pct": float(np.mean([r.total_return_pct for r in results])),
+        "mean_annualized_return": float(np.mean([r.metrics.get("annualized_return", 0.0) for r in results])),
+        "mean_sharpe_ratio": float(np.mean([r.metrics.get("sharpe_ratio", 0.0) for r in results])),
+        "mean_max_drawdown": float(np.mean([r.metrics.get("max_drawdown", 0.0) for r in results])),
+    }
+
+
 def run_walk_forward(
     data: Dict[str, pd.DataFrame],
-    strategy: Callable,
+    strategy: Optional[Callable] = None,
     train_window: int = 252,
     test_window: int = 63,
     step: int = 21,
-    **engine_kwargs
-) -> List[BacktestResult]:
-    """Run walk-forward backtest.
+    strategy_factory: Optional[Callable[[Dict], Callable]] = None,
+    param_grid: Optional[Dict[str, List]] = None,
+    metric: str = "sharpe_ratio",
+    train_fraction: Optional[float] = None,
+    test_fraction: Optional[float] = None,
+    **engine_kwargs,
+) -> Dict[str, Any]:
+    """Run walk-forward backtest with per-fold parameter optimization.
+
+    On each fold, when ``strategy_factory`` and ``param_grid`` are given,
+    ``optimize_parameters`` is run RESTRICTED TO THE TRAIN WINDOW to pick
+    the best parameters; the strategy built from those parameters is then
+    run on the TEST window. Without a factory, the provided ``strategy``
+    is run directly on each test window (backwards-compatible behavior).
+
+    Window resolution: ``train_window``/``test_window`` are absolute bar
+    counts; alternatively pass ``train_fraction``/``test_fraction`` (share
+    of the total bars, e.g. 0.7/0.3) and the windows are derived from the
+    data length. Fractions take precedence when given.
 
     Args:
         data: Market data.
-        strategy: Strategy function.
-        train_window: Training window size.
-        test_window: Test window size.
-        step: Step size between windows.
-        **engine_kwargs: Arguments for BacktestEngine.
+        strategy: Strategy function (used when no strategy_factory is given).
+        train_window: Training window size in bars.
+        test_window: Test window size in bars.
+        step: Step size between folds in bars.
+        strategy_factory: Function(params dict) -> strategy function.
+        param_grid: Dict of parameter name -> list of values (optimization).
+        metric: Metric optimized on the train window.
+        train_fraction: Optional train-window fraction of total bars.
+        test_fraction: Optional test-window fraction of total bars.
+        **engine_kwargs: Arguments for BacktestEngine (e.g. bar_minutes).
 
     Returns:
-        List of BacktestResult for each test window.
+        Dict with:
+          - "folds": list of per-fold dicts with keys "train_window"
+            (start, end), "test_window" (start, end), "best_params",
+            "best_score" and "result" (BacktestResult of the test window).
+          - "aggregate": aggregated metrics across folds.
     """
-    # Get common index length
     common_len = min(len(df) for df in data.values())
 
-    results = []
-    for start in range(0, common_len - train_window - test_window, step):
-        train_end = start + train_window
-        test_end = train_end + test_window
+    if train_fraction is not None:
+        train_len = max(1, int(common_len * train_fraction))
+    else:
+        train_len = train_window
 
-        if test_end > common_len:
-            break
+    if test_fraction is not None:
+        test_len = max(1, int(common_len * test_fraction))
+    else:
+        test_len = test_window
+
+    if strategy_factory is None and strategy is None:
+        raise ValueError("run_walk_forward requires either strategy or (strategy_factory and param_grid)")
+
+    folds: List[Dict[str, Any]] = []
+    start = 0
+    while start + train_len + test_len <= common_len:
+        train_end = start + train_len
+        test_end = train_end + test_len
+
+        train_data = {symbol: df.iloc[start:train_end] for symbol, df in data.items()}
+        test_data = {symbol: df.iloc[train_end:test_end] for symbol, df in data.items()}
+
+        best_params: Optional[Dict[str, Any]] = None
+        best_score: Optional[float] = None
+        if strategy_factory is not None and param_grid:
+            optimization = optimize_parameters(
+                train_data, strategy_factory, param_grid, metric=metric, **engine_kwargs
+            )
+            best_params = optimization["best_params"]
+            best_score = optimization["best_score"]
+            fold_strategy = strategy_factory(best_params)
+        else:
+            fold_strategy = strategy
 
         engine = BacktestEngine(**engine_kwargs)
-        result = engine.run(data, strategy, start_idx=train_end, end_idx=test_end)
-        results.append(result)
+        result = engine.run(test_data, fold_strategy)
 
-    return results
+        folds.append({
+            "train_window": (start, train_end),
+            "test_window": (train_end, test_end),
+            "best_params": best_params,
+            "best_score": best_score,
+            "result": result,
+        })
+
+        start += step
+
+    return {"folds": folds, "aggregate": _aggregate_fold_metrics(folds)}
 
 
 def optimize_parameters(

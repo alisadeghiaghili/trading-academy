@@ -215,8 +215,8 @@ async def _handle_subscription(
         })
         return
 
-    # Check tier limits
-    if user and not _check_tier_limits(user, sub_type, len(symbols)):
+    # Check tier limits (anonymous connections are held to the free tier)
+    if not _check_tier_limits(user, sub_type, len(symbols)):
         await manager.send_personal_message(client_id, {
             "type": "error",
             "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -255,17 +255,18 @@ async def _handle_subscription(
         })
 
 
-def _check_tier_limits(user: User, sub_type: SubscriptionType, symbol_count: int) -> bool:
-    """Check if user's tier allows the subscription."""
-    from app.core.licensing import get_license_manager, has_feature
+def _check_tier_limits(user: Optional[User], sub_type: SubscriptionType, symbol_count: int) -> bool:
+    """Check if user's tier allows the subscription (None = anonymous → free tier)."""
+    from app.core.licensing import get_license_manager
 
     license_manager = get_license_manager()
     user_tier = "free"
-    for license_obj in user.licenses:
-        valid, _ = license_manager.validate_license(license_obj)
-        if valid:
-            user_tier = license_obj.tier.value
-            break
+    if user is not None:
+        for license_obj in user.licenses:
+            valid, _ = license_manager.validate_license(license_obj)
+            if valid:
+                user_tier = license_obj.tier.value
+                break
 
     # Define limits per tier
     limits = {

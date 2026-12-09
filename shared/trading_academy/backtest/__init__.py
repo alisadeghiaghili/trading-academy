@@ -1,6 +1,6 @@
 """Backtesting package."""
 
-from shared.trading_academy.backtest.engine import (
+from trading_academy.backtest.engine import (
     Order,
     OrderSide,
     OrderType,

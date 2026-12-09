@@ -7,6 +7,7 @@ import {
   Module,
   Lesson,
   TradeStats,
+  Wallet,
   ProgressSummary,
   CoachingAnalysis,
 } from "@/types";
@@ -21,6 +22,7 @@ interface AppState {
   currentModule: Module | null;
   currentLesson: Lesson | null;
   tradeStats: TradeStats | null;
+  wallet: Wallet | null;
   progressSummary: ProgressSummary | null;
   coachingAnalysis: CoachingAnalysis | null;
 
@@ -46,6 +48,7 @@ interface AppState {
   setCurrentModule: (module: Module | null) => void;
   setCurrentLesson: (lesson: Lesson | null) => void;
   fetchTradeStats: () => Promise<void>;
+  fetchWallet: () => Promise<void>;
   fetchProgressSummary: () => Promise<void>;
   fetchCoachingAnalysis: () => Promise<void>;
   setTheme: (theme: "light" | "dark" | "system") => void;
@@ -65,6 +68,7 @@ export const useAppStore = create<AppState>()(
       currentModule: null,
       currentLesson: null,
       tradeStats: null,
+      wallet: null,
       progressSummary: null,
       coachingAnalysis: null,
       sidebarOpen: true,
@@ -115,6 +119,7 @@ export const useAppStore = create<AppState>()(
           currentModule: null,
           currentLesson: null,
           tradeStats: null,
+          wallet: null,
           progressSummary: null,
           coachingAnalysis: null,
         });
@@ -147,6 +152,15 @@ export const useAppStore = create<AppState>()(
         try {
           const stats = await api.getTradeStats();
           set({ tradeStats: stats });
+        } catch {
+          // Silent fail
+        }
+      },
+
+      fetchWallet: async () => {
+        try {
+          const wallet = await api.getWallet();
+          set({ wallet });
         } catch {
           // Silent fail
         }

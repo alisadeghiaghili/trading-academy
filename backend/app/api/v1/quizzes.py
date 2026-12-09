@@ -77,6 +77,16 @@ async def submit_quiz_attempt(
     await db.commit()
     await db.refresh(quiz_attempt)
 
+    # Gamification hooks: small XP per correct answer + counters/challenges.
+    if is_correct:
+        from app.core.gamification import get_gamification_service
+
+        service = get_gamification_service()
+        await service.award_xp(
+            current_user.id, 5, "quiz", "Correct quiz answer"
+        )
+        await service.record_quiz_correct(current_user.id)
+
     return QuizAttemptResponse(
         id=quiz_attempt.id,
         user_id=quiz_attempt.user_id,
@@ -168,10 +178,10 @@ async def get_lesson_quiz_results(
         "score": round(correct_count / total * 100, 2) if total > 0 else 0,
         "attempts": [
             {
-                "question_id": str(q.id),
-                "question_text": q.question_text,
-                "user_answer": latest_attempts.get(q.id).user_answer if q.id in latest_attempts else None,
-                "is_correct": latest_attempts.get(q.id).is_correct if q.id in latest_attempts else False,
+                "questionId": str(q.id),
+                "questionText": q.question_text,
+                "userAnswer": latest_attempts.get(q.id).user_answer if q.id in latest_attempts else None,
+                "isCorrect": latest_attempts.get(q.id).is_correct if q.id in latest_attempts else False,
                 "explanation": q.explanation if q.id in latest_attempts and not latest_attempts[q.id].is_correct else None,
             }
             for q in questions
@@ -215,8 +225,8 @@ async def get_quiz_stats(
         }
 
     return {
-        "total_attempts": total_attempts,
-        "correct_attempts": correct_attempts,
-        "overall_accuracy": round(correct_attempts / total_attempts * 100, 2) if total_attempts > 0 else 0,
-        "by_difficulty": by_difficulty,
+        "totalAttempts": total_attempts,
+        "correctAttempts": correct_attempts,
+        "overallAccuracy": round(correct_attempts / total_attempts * 100, 2) if total_attempts > 0 else 0,
+        "byDifficulty": by_difficulty,
     }

@@ -1,6 +1,7 @@
 """Health check endpoints."""
 
 from fastapi import APIRouter, Depends
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 from redis.asyncio import Redis
 
@@ -17,7 +18,7 @@ async def health_check(db: AsyncSession = Depends(get_db)) -> HealthResponse:
     # Check database
     db_status = "connected"
     try:
-        await db.execute("SELECT 1")
+        await db.execute(text("SELECT 1"))
     except Exception:
         db_status = "disconnected"
 
@@ -43,7 +44,7 @@ async def health_check(db: AsyncSession = Depends(get_db)) -> HealthResponse:
 async def readiness_check(db: AsyncSession = Depends(get_db)) -> dict:
     """Kubernetes readiness probe."""
     try:
-        await db.execute("SELECT 1")
+        await db.execute(text("SELECT 1"))
         return {"status": "ready"}
     except Exception:
         return {"status": "not ready"}

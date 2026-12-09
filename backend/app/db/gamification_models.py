@@ -16,10 +16,9 @@ from sqlalchemy import (
     Text,
     func,
 )
-from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.db.base import Base
+from app.db.base import JSONType, Base
 
 
 class BadgeTier(str, Enum):
@@ -72,8 +71,8 @@ class Badge(Base):
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     code: Mapped[str] = mapped_column(String(100), unique=True, index=True, nullable=False)
-    name: Mapped[dict] = mapped_column(JSONB, nullable=False)  # i18n: {en, fa, de}
-    description: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    name: Mapped[dict] = mapped_column(JSONType, nullable=False)  # i18n: {en, fa, de}
+    description: Mapped[dict] = mapped_column(JSONType, nullable=False)
     category: Mapped[AchievementCategory] = mapped_column(
         SAEnum(AchievementCategory, native_enum=False), nullable=False
     )
@@ -83,7 +82,7 @@ class Badge(Base):
     icon_url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     icon_emoji: Mapped[str] = mapped_column(String(10), default="🏅", nullable=False)
     xp_reward: Mapped[int] = mapped_column(Integer, default=50, nullable=False)
-    criteria: Mapped[dict] = mapped_column(JSONB, nullable=False)  # {type, target, field}
+    criteria: Mapped[dict] = mapped_column(JSONType, nullable=False)  # {type, target, field}
     is_secret: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
@@ -169,8 +168,8 @@ class DailyChallenge(Base):
     challenge_type: Mapped[ChallengeType] = mapped_column(
         SAEnum(ChallengeType, native_enum=False), nullable=False
     )
-    title: Mapped[dict] = mapped_column(JSONB, nullable=False)
-    description: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    title: Mapped[dict] = mapped_column(JSONType, nullable=False)
+    description: Mapped[dict] = mapped_column(JSONType, nullable=False)
     target: Mapped[int] = mapped_column(Integer, default=1, nullable=False)  # e.g., complete 3 lessons
     xp_reward: Mapped[int] = mapped_column(Integer, default=100, nullable=False)
     coin_reward: Mapped[int] = mapped_column(Integer, default=10, nullable=False)
@@ -252,11 +251,11 @@ class Tutorial(Base):
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     slug: Mapped[str] = mapped_column(String(100), unique=True, index=True, nullable=False)
-    title: Mapped[dict] = mapped_column(JSONB, nullable=False)
-    description: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    title: Mapped[dict] = mapped_column(JSONType, nullable=False)
+    description: Mapped[dict] = mapped_column(JSONType, nullable=False)
     category: Mapped[str] = mapped_column(String(50), nullable=False)
     difficulty: Mapped[int] = mapped_column(Integer, default=1, nullable=False)  # 1-5
-    steps: Mapped[list] = mapped_column(JSONB, nullable=False)  # Tutorial steps
+    steps: Mapped[list] = mapped_column(JSONType, nullable=False)  # Tutorial steps
     estimated_minutes: Mapped[int] = mapped_column(Integer, default=10, nullable=False)
     xp_reward: Mapped[int] = mapped_column(Integer, default=50, nullable=False)
     required_tier: Mapped[str] = mapped_column(String(20), default="free", nullable=False)
@@ -295,14 +294,14 @@ class PatternGame(Base):
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     slug: Mapped[str] = mapped_column(String(100), unique=True, index=True, nullable=False)
-    title: Mapped[dict] = mapped_column(JSONB, nullable=False)
-    description: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    title: Mapped[dict] = mapped_column(JSONType, nullable=False)
+    description: Mapped[dict] = mapped_column(JSONType, nullable=False)
     difficulty: Mapped[int] = mapped_column(Integer, default=1, nullable=False)  # 1-5
     pattern_type: Mapped[str] = mapped_column(String(50), nullable=False)  # head_shoulders, double_top, etc.
-    chart_data: Mapped[list] = mapped_column(JSONB, nullable=False)  # OHLCV data for the pattern
+    chart_data: Mapped[list] = mapped_column(JSONType, nullable=False)  # OHLCV data for the pattern
     correct_answer: Mapped[str] = mapped_column(String(50), nullable=False)
-    options: Mapped[list] = mapped_column(JSONB, nullable=False)  # Multiple choice options
-    explanation: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    options: Mapped[list] = mapped_column(JSONType, nullable=False)  # Multiple choice options
+    explanation: Mapped[dict] = mapped_column(JSONType, nullable=False)
     xp_reward: Mapped[int] = mapped_column(Integer, default=30, nullable=False)
     is_published: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
@@ -372,7 +371,7 @@ class NewsItem(Base):
     image_url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     category: Mapped[str] = mapped_column(String(50), nullable=False)  # crypto, stocks, forex, macro
     sentiment: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)  # bullish, bearish, neutral
-    related_symbols: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)
+    related_symbols: Mapped[list] = mapped_column(JSONType, default=list, nullable=False)
     importance: Mapped[int] = mapped_column(Integer, default=1, nullable=False)  # 1-5
     published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
     is_published: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)

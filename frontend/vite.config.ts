@@ -34,8 +34,8 @@ export default defineConfig({
       output: {
         manualChunks: {
           vendor: ["react", "react-dom", "react-router-dom"],
-          charts: ["lightweight-charts", "recharts"],
-          state: ["zustand", "react-query"],
+          charts: ["lightweight-charts"],
+          state: ["zustand"],
         },
       },
     },

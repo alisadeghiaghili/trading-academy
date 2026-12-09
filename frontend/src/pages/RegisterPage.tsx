@@ -24,11 +24,14 @@ const registerSchema = z
 type RegisterFormData = z.infer<typeof registerSchema>;
 
 export function RegisterPage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const { register: registerUser, login } = useAppStore();
   const [showPassword, setShowPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  // Send the user's CURRENT language, not a hardcoded "en".
+  const currentLocale = (i18n.language || "en").split("-")[0];
 
   const {
     register,
@@ -36,7 +39,7 @@ export function RegisterPage() {
     formState: { errors },
   } = useForm<RegisterFormData>({
     resolver: zodResolver(registerSchema),
-    defaultValues: { locale: "en" },
+    defaultValues: { locale: currentLocale },
   });
 
   const onSubmit = async (data: RegisterFormData) => {
@@ -46,7 +49,7 @@ export function RegisterPage() {
         email: data.email,
         password: data.password,
         fullName: data.fullName,
-        locale: data.locale,
+        locale: data.locale || currentLocale,
       });
       await login(data.email, data.password);
       toast.success(t("auth.register_success"));

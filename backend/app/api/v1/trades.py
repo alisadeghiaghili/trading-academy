@@ -5,14 +5,33 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 from uuid import UUID
 from datetime import datetime, timezone
-from typing import List, Optional
+from typing import Optional
 
 from app.db.session import get_db
-from app.db.models import PaperTrade, User, TradeSide, OrderType, OrderStatus
-from app.schemas import PaperTradeCreate, PaperTradeUpdate, PaperTradeResponse, PaginatedResponse, PageParams
+from app.db.models import PaperTrade, User, TradeSide, OrderStatus
+from app.schemas import (
+    PaperTradeCreate,
+    PaperTradeUpdate,
+    PaperTradeResponse,
+    PaginatedResponse,
+    PageParams,
+    WalletResponse,
+)
 from app.api.v1.auth import get_current_user_dependency
+from app.core.trading import get_trading_engine
+from app.core.gamification import get_gamification_service
 
 router = APIRouter(prefix="/trades", tags=["paper-trading"])
+
+
+@router.get("/wallet", response_model=WalletResponse)
+async def get_wallet(
+    current_user: User = Depends(get_current_user_dependency),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Get the user's paper-trading wallet (balance, P&L, open positions)."""
+    engine = get_trading_engine()
+    return await engine.wallet_summary(db, current_user)
 
 
 @router.post("", response_model=PaperTradeResponse, status_code=status.HTTP_201_CREATED)
@@ -21,14 +40,34 @@ async def create_trade(
     current_user: User = Depends(get_current_user_dependency),
     db: AsyncSession = Depends(get_db),
 ) -> PaperTradeResponse:
-    """Create a new paper trade."""
-    trade = PaperTrade(
-        user_id=current_user.id,
-        **trade_data.model_dump(),
+    """Create a new paper trade.
+
+    Market orders fill immediately at the latest market price; limit orders
+    are queued and filled when market data updates cross the limit price.
+    """
+    engine = get_trading_engine()
+    trade = await engine.create_order(
+        db,
+        user=current_user,
+        symbol=trade_data.symbol,
+        side=trade_data.side,
+        order_type=trade_data.order_type,
+        quantity=trade_data.quantity,
+        price=trade_data.price,
+        stop_price=trade_data.stop_price,
+        trail_amount=trade_data.trail_amount,
+        strategy_name=trade_data.strategy_name,
+        notes=trade_data.notes,
+        tags=trade_data.tags,
     )
-    db.add(trade)
-    await db.commit()
-    await db.refresh(trade)
+
+    if trade.status == OrderStatus.FILLED:
+        # Gamification hooks: XP + counters + daily challenge.
+        service = get_gamification_service()
+        await service.award_xp(
+            current_user.id, 20, "trade", f"{trade.side.value} {trade.symbol}"
+        )
+        await service.record_trade_completion(current_user.id)
 
     return PaperTradeResponse.model_validate(trade)
 
@@ -68,6 +107,105 @@ async def list_trades(
         total=total,
         params=params,
     )
+
+
+@router.get("/stats/summary")
+async def get_trade_summary(
+    current_user: User = Depends(get_current_user_dependency),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Get trading statistics (camelCase keys — the frontend contract)."""
+    user_id = current_user.id
+
+    total_trades = await db.scalar(
+        select(func.count(PaperTrade.id)).where(PaperTrade.user_id == user_id)
+    ) or 0
+
+    # Closed = filled sells (positions actually closed); open = pending orders.
+    closed_trades = await db.scalar(
+        select(func.count(PaperTrade.id)).where(
+            (PaperTrade.user_id == user_id)
+            & (PaperTrade.status == OrderStatus.FILLED)
+            & (PaperTrade.side == TradeSide.SELL)
+        )
+    ) or 0
+
+    open_trades = await db.scalar(
+        select(func.count(PaperTrade.id)).where(
+            (PaperTrade.user_id == user_id)
+            & (PaperTrade.status.in_([OrderStatus.PENDING, OrderStatus.PARTIALLY_FILLED]))
+        )
+    ) or 0
+
+    total_pnl = await db.scalar(
+        select(func.sum(PaperTrade.pnl)).where(
+            (PaperTrade.user_id == user_id) & (PaperTrade.status == OrderStatus.FILLED)
+        )
+    ) or 0
+
+    winning_trades = await db.scalar(
+        select(func.count(PaperTrade.id)).where(
+            (PaperTrade.user_id == user_id)
+            & (PaperTrade.status == OrderStatus.FILLED)
+            & (PaperTrade.pnl > 0)
+        )
+    ) or 0
+
+    losing_trades = await db.scalar(
+        select(func.count(PaperTrade.id)).where(
+            (PaperTrade.user_id == user_id)
+            & (PaperTrade.status == OrderStatus.FILLED)
+            & (PaperTrade.pnl < 0)
+        )
+    ) or 0
+
+    # Win rate over closed (sell) trades.
+    closed_pnl_trades = await db.scalar(
+        select(func.count(PaperTrade.id)).where(
+            (PaperTrade.user_id == user_id)
+            & (PaperTrade.status == OrderStatus.FILLED)
+            & (PaperTrade.side == TradeSide.SELL)
+        )
+    ) or 0
+    win_rate = (winning_trades / closed_pnl_trades * 100) if closed_pnl_trades > 0 else 0
+
+    best_trade = await db.scalar(
+        select(func.max(PaperTrade.pnl)).where(
+            (PaperTrade.user_id == user_id) & (PaperTrade.status == OrderStatus.FILLED)
+        )
+    ) or 0
+
+    worst_trade = await db.scalar(
+        select(func.min(PaperTrade.pnl)).where(
+            (PaperTrade.user_id == user_id) & (PaperTrade.status == OrderStatus.FILLED)
+        )
+    ) or 0
+
+    # By symbol
+    result = await db.execute(
+        select(PaperTrade.symbol, func.count(PaperTrade.id), func.sum(PaperTrade.pnl))
+        .where(
+            (PaperTrade.user_id == user_id) & (PaperTrade.status == OrderStatus.FILLED)
+        )
+        .group_by(PaperTrade.symbol)
+    )
+    by_symbol = {
+        symbol: {"trades": count, "pnl": float(pnl or 0)}
+        for symbol, count, pnl in result.all()
+    }
+
+    return {
+        "totalTrades": total_trades,
+        "closedTrades": closed_trades,
+        "openTrades": open_trades,
+        "totalPnl": float(total_pnl),
+        "winRate": round(win_rate, 2),
+        "winningTrades": winning_trades,
+        "losingTrades": losing_trades,
+        "bestTrade": float(best_trade),
+        "worstTrade": float(worst_trade),
+        "bySymbol": by_symbol,
+    }
 
 
 @router.get("/{trade_id}", response_model=PaperTradeResponse)
@@ -160,84 +298,3 @@ async def cancel_trade(
     await db.refresh(trade)
 
     return PaperTradeResponse.model_validate(trade)
-
-
-@router.get("/stats/summary")
-async def get_trade_summary(
-    current_user: User = Depends(get_current_user_dependency),
-    db: AsyncSession = Depends(get_db),
-) -> dict:
-    """Get trading statistics."""
-    # Total trades
-    total_trades = await db.scalar(
-        select(func.count(PaperTrade.id)).where(PaperTrade.user_id == current_user.id)
-    ) or 0
-
-    # Closed trades
-    closed_trades = await db.scalar(
-        select(func.count(PaperTrade.id)).where(
-            (PaperTrade.user_id == current_user.id) &
-            (PaperTrade.status == OrderStatus.FILLED)
-        )
-    ) or 0
-
-    # Total P&L
-    total_pnl = await db.scalar(
-        select(func.sum(PaperTrade.pnl)).where(
-            (PaperTrade.user_id == current_user.id) &
-            (PaperTrade.status == OrderStatus.FILLED)
-        )
-    ) or 0
-
-    # Win rate
-    winning_trades = await db.scalar(
-        select(func.count(PaperTrade.id)).where(
-            (PaperTrade.user_id == current_user.id) &
-            (PaperTrade.status == OrderStatus.FILLED) &
-            (PaperTrade.pnl > 0)
-        )
-    ) or 0
-
-    win_rate = (winning_trades / closed_trades * 100) if closed_trades > 0 else 0
-
-    # Best/Worst trade
-    best_trade = await db.scalar(
-        select(func.max(PaperTrade.pnl)).where(
-            (PaperTrade.user_id == current_user.id) &
-            (PaperTrade.status == OrderStatus.FILLED)
-        )
-    ) or 0
-
-    worst_trade = await db.scalar(
-        select(func.min(PaperTrade.pnl)).where(
-            (PaperTrade.user_id == current_user.id) &
-            (PaperTrade.status == OrderStatus.FILLED)
-        )
-    ) or 0
-
-    # By symbol
-    result = await db.execute(
-        select(PaperTrade.symbol, func.count(PaperTrade.id), func.sum(PaperTrade.pnl))
-        .where(
-            (PaperTrade.user_id == current_user.id) &
-            (PaperTrade.status == OrderStatus.FILLED)
-        )
-        .group_by(PaperTrade.symbol)
-    )
-    by_symbol = {
-        symbol: {"trades": count, "pnl": float(pnl or 0)}
-        for symbol, count, pnl in result.all()
-    }
-
-    return {
-        "total_trades": total_trades,
-        "closed_trades": closed_trades,
-        "open_trades": total_trades - closed_trades,
-        "total_pnl": float(total_pnl),
-        "win_rate": round(win_rate, 2),
-        "winning_trades": winning_trades,
-        "losing_trades": closed_trades - winning_trades,
-        "best_trade": float(best_trade),
-        "worst_trade": float(worst_trade),
-        "by_symbol": by_symbol,
-    }

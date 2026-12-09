@@ -19,9 +19,17 @@ import { cn } from "@/utils";
 
 export function SettingsPage() {
   const { t, i18n } = useTranslation();
-  const { user, locale } = useAppStore();
+  const { user, locale, setLocale } = useAppStore();
   const { theme, setTheme } = useTheme();
   const [activeSection, setActiveSection] = useState<string>("preferences");
+
+  // Same mechanism as Header: update i18next AND the store, so the
+  // useLocale() effect in App applies dir/lang (RTL for Persian) and
+  // i18next's localStorage cache keeps i18nextLng in sync.
+  const changeLocale = (code: string) => {
+    i18n.changeLanguage(code);
+    setLocale(code);
+  };
 
   const locales = [
     { code: "en", name: "English", native: "English", dir: "ltr" },
@@ -106,7 +114,7 @@ export function SettingsPage() {
                 {locales.map((loc) => (
                   <button
                     key={loc.code}
-                    onClick={() => i18n.changeLanguage(loc.code)}
+                    onClick={() => changeLocale(loc.code)}
                     className={cn(
                       "w-full flex items-center justify-between p-4 rounded-lg border transition-colors",
                       i18n.language === loc.code
@@ -156,7 +164,7 @@ export function SettingsPage() {
                     <p className="font-medium text-surface-900 dark:text-surface-50">{t("auth.password")}</p>
                     <p className="text-sm text-surface-500">••••••••</p>
                   </div>
-                  <button className="btn-secondary btn-sm">{t("edit")}</button>
+                  <button className="btn-secondary btn-sm">{t("app.edit")}</button>
                 </div>
               </div>
             </div>

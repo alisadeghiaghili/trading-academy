@@ -4,7 +4,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, PostgresDsn, computed_field
+from pydantic import Field, computed_field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -20,7 +20,7 @@ class Settings(BaseSettings):
 
     # Application
     APP_NAME: str = "Trading Academy"
-    APP_VERSION: str = "0.1.0"
+    APP_VERSION: str = "0.2.0"
     ENVIRONMENT: Literal["development", "staging", "production"] = "development"
     DEBUG: bool = True
     API_V1_PREFIX: str = "/api/v1"
@@ -31,7 +31,10 @@ class Settings(BaseSettings):
     WORKERS: int = 1
 
     # Database
-    DATABASE_URL: PostgresDsn = Field(
+    # Typed as str (not PostgresDsn) so the test suite can run against
+    # sqlite+aiosqlite; scheme correctness is enforced by the SQLAlchemy
+    # engine at connect time.
+    DATABASE_URL: str = Field(
         default="postgresql+asyncpg://postgres:postgres@localhost:5432/trading_academy",
         validation_alias="DATABASE_URL",
     )

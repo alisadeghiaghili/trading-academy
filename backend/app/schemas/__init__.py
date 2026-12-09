@@ -4,12 +4,27 @@ from datetime import datetime
 from typing import Optional, List, Any, Generic, TypeVar
 from uuid import UUID
 
-from pydantic import BaseModel, EmailStr, Field, ConfigDict
+from pydantic import BaseModel, EmailStr, Field, ConfigDict, model_validator
+
+
+def to_camel(snake: str) -> str:
+    """Convert a snake_case field name to camelCase.
+
+    Used as a Pydantic alias generator so that every API response is
+    serialized in camelCase (the contract the frontend expects) while
+    requests still accept snake_case field names via ``populate_by_name``.
+    """
+    head, *rest = snake.split("_")
+    return head + "".join(word.capitalize() for word in rest)
 
 
 # Base schemas
 class BaseSchema(BaseModel):
-    model_config = ConfigDict(from_attributes=True, populate_by_name=True)
+    model_config = ConfigDict(
+        from_attributes=True,
+        populate_by_name=True,
+        alias_generator=to_camel,
+    )
 
 
 # User schemas
@@ -226,21 +241,29 @@ class QuizAttemptResponse(BaseSchema):
 
 
 # Paper trade schemas
+from app.db.models import OrderType, TradeSide  # noqa: E402  (enum validation)
+
+
 class PaperTradeBase(BaseSchema):
-    symbol: str
-    side: str
-    order_type: str
+    symbol: str = Field(..., min_length=1, max_length=50)
+    side: TradeSide
+    order_type: OrderType
     quantity: float = Field(..., gt=0)
-    price: Optional[float] = None
-    stop_price: Optional[float] = None
+    price: Optional[float] = Field(None, gt=0)
+    stop_price: Optional[float] = Field(None, gt=0)
     trail_amount: Optional[float] = None
-    strategy_name: Optional[str] = None
+    strategy_name: Optional[str] = Field(None, max_length=100)
     notes: Optional[str] = None
     tags: List[str] = []
 
 
 class PaperTradeCreate(PaperTradeBase):
-    pass
+    @model_validator(mode="after")
+    def validate_order_fields(self) -> "PaperTradeCreate":
+        """Limit orders require a positive limit price."""
+        if self.order_type == OrderType.LIMIT and self.price is None:
+            raise ValueError("Limit orders require a 'price' (limit price)")
+        return self
 
 
 class PaperTradeUpdate(BaseSchema):
@@ -259,6 +282,20 @@ class PaperTradeResponse(PaperTradeBase):
     created_at: datetime
     updated_at: datetime
     closed_at: Optional[datetime] = None
+
+
+# Wallet schemas (paper trading)
+class PositionResponse(BaseSchema):
+    symbol: str
+    quantity: float
+    avg_price: float
+
+
+class WalletResponse(BaseSchema):
+    balance: float
+    starting_balance: float
+    total_pnl: float
+    positions: List[PositionResponse] = []
 
 
 # Market data schemas

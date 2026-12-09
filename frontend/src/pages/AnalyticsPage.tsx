@@ -1,17 +1,9 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import {
-  BarChart3,
-  Activity,
-  LineChart,
-  Brain,
-  RefreshCw,
-} from "lucide-react";
-import { useAppStore } from "@/store";
 import { api } from "@/services/api";
 import { LoadingSpinner, ErrorMessage } from "@/components/common";
 import { TradingChart } from "@/components/charts/TradingChart";
-import { cn } from "@/utils";
+import { cn, extractApiError } from "@/utils";
 
 const TIMEFRAMES = ["1h", "4h", "1d", "1w"] as const;
 const SYMBOLS = [
@@ -20,17 +12,19 @@ const SYMBOLS = [
   { symbol: "SOL/USDT", name: "Solana" },
 ];
 
+/**
+ * Honest analytics view: real OHLCV market data via GET /market-data/ohlcv.
+ * Indicator/pattern cards and the patterns/fundamental/sentiment tabs were
+ * removed — no backend endpoints exist for them and the old content was
+ * hardcoded fake data.
+ */
 export function AnalyticsPage() {
   const { t } = useTranslation();
   const [selectedSymbol, setSelectedSymbol] = useState("BTC/USDT");
   const [timeframe, setTimeframe] = useState<string>("1d");
   const [chartData, setChartData] = useState<any[]>([]);
-  const [indicators, setIndicators] = useState<any>(null);
-  const [patterns, setPatterns] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-  const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<"chart" | "patterns" | "fundamental" | "sentiment">("chart");
 
   useEffect(() => {
     const loadData = async () => {
@@ -43,13 +37,16 @@ export function AnalyticsPage() {
         });
         setChartData(ohlcvData.items || []);
       } catch (err: any) {
-        setError(err.message);
+        setError(extractApiError(err));
       } finally {
         setIsLoading(false);
       }
     };
     loadData();
   }, [selectedSymbol, timeframe]);
+
+  if (isLoading) return <LoadingSpinner size="lg" label={t("app.loading")} />;
+  if (error) return <ErrorMessage message={error} onRetry={() => window.location.reload()} />;
 
   return (
     <div className="space-y-6">
@@ -94,83 +91,17 @@ export function AnalyticsPage() {
               </button>
             ))}
           </div>
-          <div className="flex-1" />
-          <button
-            onClick={() => setIsAnalyzing(!isAnalyzing)}
-            className="btn-secondary btn-sm"
-          >
-            <RefreshCw className={cn("h-4 w-4", isAnalyzing && "animate-spin")} />
-            {t("analytics.analyze")}
-          </button>
         </div>
       </div>
 
-      {/* Tab Navigation */}
-      <div className="card p-1">
-        <div className="flex">
-          {(["chart", "patterns", "fundamental", "sentiment"] as const).map((tab) => (
-            <button
-              key={tab}
-              onClick={() => setActiveTab(tab)}
-              className={cn(
-                "flex-1 py-2.5 px-4 rounded-lg text-sm font-medium transition-colors capitalize",
-                activeTab === tab
-                  ? "bg-primary-600 text-white"
-                  : "text-surface-700 dark:text-surface-300 hover:bg-surface-100 dark:hover:bg-surface-700"
-              )}
-            >
-              {t(`analytics.${tab}`)}
-            </button>
-          ))}
+      {/* Real market chart */}
+      <div className="card p-6">
+        <div className="flex items-center justify-between mb-4">
+          <h2 className="text-lg font-semibold text-surface-900 dark:text-surface-50">{selectedSymbol}</h2>
+          <span className="text-sm text-surface-500">{timeframe}</span>
         </div>
+        <TradingChart data={chartData} height={500} showVolume />
       </div>
-
-      {/* Main Content Area */}
-      <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
-        {/* Chart */}
-        <div className="card p-6 lg:col-span-3">
-          <TradingChart data={chartData} height={500} showVolume />
-        </div>
-
-        {/* Side Panel */}
-        <div className="space-y-6">
-          {/* Quick Indicators */}
-          <div className="card p-6">
-            <h2 className="text-lg font-semibold text-surface-900 dark:text-surface-50 mb-4 flex items-center gap-2">
-              <Activity className="h-5 w-5 text-primary-600" />
-              {t("analytics.indicators")}
-            </h2>
-            <div className="space-y-3">
-              <IndicatorRow label="RSI (14)" value="52.4" color="text-green-600" />
-              <IndicatorRow label="MACD" value="Bullish" color="text-green-600" />
-              <IndicatorRow label="SMA (20)" value="48,320" />
-              <IndicatorRow label="SMA (50)" value="46,150" />
-              <IndicatorRow label="Bollinger" value="Mid" />
-              <IndicatorRow label="Volume" value="2.4M" color="text-blue-600" />
-            </div>
-          </div>
-
-          {/* Patterns */}
-          <div className="card p-6">
-            <h2 className="text-lg font-semibold text-surface-900 dark:text-surface-50 mb-4 flex items-center gap-2">
-              <Brain className="h-5 w-5 text-purple-600" />
-              {t("analytics.patterns")}
-            </h2>
-            <div className="space-y-2">
-              <p className="text-sm text-surface-500 dark:text-surface-400">{t("app.coming_soon")}</p>
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function IndicatorRow({ label, value, color }: { label: string; value: string; color?: string }) {
-  return (
-    <div className="flex items-center justify-between py-1 border-b border-surface-100 dark:border-surface-700 last:border-0">
-      <span className="text-sm text-surface-500 dark:text-surface-400">{label}</span>
-      <span className={cn("text-sm font-medium text-surface-900 dark:text-surface-50", color)}>{value}</span>
     </div>
   );
 }

@@ -18,9 +18,17 @@ type LoginFormData = z.infer<typeof loginSchema>;
 export function LoginPage() {
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
-  const { login } = useAppStore();
+  const { login, setLocale } = useAppStore();
   const [showPassword, setShowPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  // Update i18next AND the store (same as Header) so switching to Persian
+  // applies RTL via the useLocale() effect in App, and the store/localStorage
+  // stay in sync.
+  const changeLocale = (code: string) => {
+    i18n.changeLanguage(code);
+    setLocale(code);
+  };
 
   const {
     register,
@@ -131,7 +139,7 @@ export function LoginPage() {
           {locales.map((loc) => (
             <button
               key={loc.code}
-              onClick={() => i18n.changeLanguage(loc.code)}
+              onClick={() => changeLocale(loc.code)}
               className={`px-3 py-1 text-xs rounded-md ${
                 i18n.language === loc.code
                   ? "bg-primary-600 text-white"

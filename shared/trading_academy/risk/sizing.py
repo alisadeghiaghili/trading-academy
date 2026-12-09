@@ -2,6 +2,7 @@
 
 import numpy as np
 import pandas as pd
+from statistics import NormalDist
 from typing import List, Dict, Optional, Tuple
 from dataclasses import dataclass
 from enum import Enum
@@ -68,6 +69,81 @@ def fixed_fractional_size(
     )
 
 
+def kelly_wager_fraction(
+    win_rate: float,
+    avg_win: float,
+    avg_loss: float,
+    max_fraction: float = 1.0,
+) -> float:
+    """Kelly criterion as a WAGER fraction.
+
+    The Kelly fraction f* is the share of equity to wager on a trade — i.e.
+    the amount LOST if the position is stopped out. For a bet with win
+    probability p and payoff ratio b = avg_win / avg_loss (q = 1 - p):
+
+        f* = (b * p - q) / b
+
+    The result is clamped to [0, max_fraction] and 0.0 is returned for
+    invalid inputs or non-positive edge. This is the fraction to wager —
+    NOT the position notional; convert it with :func:`kelly_position_size`
+    (or :func:`kelly_size`) using the stop distance.
+    """
+    if avg_loss <= 0 or win_rate <= 0 or win_rate >= 1:
+        return 0.0
+
+    b = avg_win / avg_loss
+    p = win_rate
+    q = 1 - win_rate
+
+    kelly_fraction = (b * p - q) / b
+    return float(max(0.0, min(kelly_fraction, max_fraction)))
+
+
+def kelly_position_size(
+    equity: float,
+    wager_fraction: float,
+    entry_price: float,
+    stop_price: float,
+    contract_multiplier: float = 1.0,
+) -> PositionSizeResult:
+    """Convert a Kelly wager fraction and stop distance into a position size.
+
+    ``wager_fraction`` is the share of equity risked on the trade (the
+    amount lost at the stop), e.g. the output of :func:`kelly_wager_fraction`
+    or :func:`kelly_criterion`. Then:
+
+        risk_amount = equity * wager_fraction
+        shares      = risk_amount / |entry_price - stop_price|
+        size        = shares * entry_price * contract_multiplier
+
+    With a tight stop the notional can legitimately exceed equity
+    (leverage); with a wide stop it is smaller. Documented to keep the
+    Kelly WAGER fraction distinct from the position notional.
+    """
+    method = SizingMethod.KELLY
+    if equity <= 0 or wager_fraction <= 0:
+        return PositionSizeResult(0, 0, 0, 0, 0, method)
+
+    risk_amount = equity * wager_fraction
+    risk_per_share = abs(entry_price - stop_price)
+
+    if risk_per_share == 0:
+        return PositionSizeResult(0, 0, 0, 0, 0, method)
+
+    shares = risk_amount / risk_per_share
+    size = shares * entry_price * contract_multiplier
+    size_pct = size / equity
+
+    return PositionSizeResult(
+        size=size,
+        size_pct=size_pct,
+        risk_amount=risk_amount,
+        risk_pct=wager_fraction,
+        shares=shares,
+        method=method,
+    )
+
+
 def kelly_size(
     equity: float,
     win_rate: float,
@@ -79,47 +155,41 @@ def kelly_size(
 ) -> PositionSizeResult:
     """Kelly Criterion position sizing.
 
+    Semantics (fixed after audit): the Kelly fraction is a WAGER fraction —
+    the share of equity risked on the trade (lost if the stop is hit), NOT
+    the position notional. This function:
+
+      1. computes the Kelly wager fraction f* (capped at ``max_fraction``),
+      2. treats ``equity * f*`` as the risk amount,
+      3. converts (wager, stop distance) into a position size:
+         ``shares = wager / |entry - stop|``, ``size = shares * entry``.
+
+    See :func:`kelly_wager_fraction` and :func:`kelly_position_size` for
+    the underlying pieces.
+
     Args:
         equity: Total account equity.
         win_rate: Historical win rate (0-1).
         avg_win: Average winning trade return.
         avg_loss: Average losing trade return (positive).
-        max_fraction: Maximum Kelly fraction (safety cap).
+        max_fraction: Maximum Kelly wager fraction (safety cap).
         entry_price: Entry price.
         stop_price: Stop loss price.
 
     Returns:
         PositionSizeResult with calculated size.
     """
-    if avg_loss <= 0 or win_rate <= 0 or win_rate >= 1:
+    kelly_fraction = kelly_wager_fraction(
+        win_rate, avg_win, avg_loss, max_fraction=max_fraction
+    )
+    if kelly_fraction <= 0:
         return PositionSizeResult(0, 0, 0, 0, 0, SizingMethod.KELLY)
 
-    # Kelly fraction: f* = (bp - q) / b
-    # where b = avg_win/avg_loss, p = win_rate, q = 1 - win_rate
-    b = avg_win / avg_loss
-    p = win_rate
-    q = 1 - win_rate
-
-    kelly_fraction = (b * p - q) / b
-    kelly_fraction = max(0, min(kelly_fraction, max_fraction))
-
-    risk_amount = equity * kelly_fraction
-    risk_per_share = abs(entry_price - stop_price)
-
-    if risk_per_share == 0:
-        return PositionSizeResult(0, 0, 0, 0, 0, SizingMethod.KELLY)
-
-    shares = risk_amount / risk_per_share
-    size = shares * entry_price
-    size_pct = size / equity
-
-    return PositionSizeResult(
-        size=size,
-        size_pct=size_pct,
-        risk_amount=risk_amount,
-        risk_pct=kelly_fraction,
-        shares=shares,
-        method=SizingMethod.KELLY,
+    return kelly_position_size(
+        equity=equity,
+        wager_fraction=kelly_fraction,
+        entry_price=entry_price,
+        stop_price=stop_price,
     )
 
 
@@ -371,36 +441,83 @@ def calculate_position_correlation(
     return df.corr(method=method)
 
 
+def _portfolio_returns(
+    positions: Dict[str, float],
+    returns: Dict[str, pd.Series],
+) -> Optional[pd.Series]:
+    """Weighted portfolio return series from position values and per-symbol returns."""
+    if not positions or not returns:
+        return None
+
+    total_value = sum(positions.values())
+    if total_value <= 0:
+        return None
+
+    weights = {k: v / total_value for k, v in positions.items()}
+
+    index = next(iter(returns.values())).index
+    portfolio_returns = pd.Series(0.0, index=index)
+    for symbol, weight in weights.items():
+        if symbol in returns:
+            portfolio_returns = portfolio_returns + returns[symbol] * weight
+
+    return portfolio_returns
+
+
 def portfolio_var(
     positions: Dict[str, float],
     returns: Dict[str, pd.Series],
     confidence: float = 0.95,
-    method: str = "historical"
+    method: str = "historical",
+    seed: Optional[int] = None,
+    n_simulations: int = 10000,
 ) -> float:
-    """Calculate portfolio VaR.
+    """Calculate portfolio VaR (negative number = loss at the given confidence).
 
-    Args:
-        positions: Dict of symbol -> position value.
-        returns: Dict of symbol -> returns series.
-        confidence: Confidence level.
-        method: VaR method (historical, parametric, monte_carlo).
+    All methods use the weighted portfolio return series built from
+    ``positions`` (symbol -> position value) and ``returns`` (symbol ->
+    return series). Sign convention: a negative result is a loss.
 
-    Returns:
-        Portfolio VaR.
+    Methods:
+      - ``historical``: empirical (1 - confidence) percentile of the
+        portfolio returns.
+      - ``parametric``: Gaussian assumption — VaR = mu + z * sigma with
+        z = Phi^-1(1 - confidence) (stdlib ``NormalDist``).
+      - ``monte_carlo``: draws ``n_simulations`` samples from the fitted
+        normal distribution (mean/std of portfolio returns) and takes the
+        empirical percentile; pass ``seed`` for reproducible results.
+
+    Raises:
+        ValueError: for an unknown ``method`` (previously returned 0.0
+        silently for parametric/monte_carlo, which is now implemented).
     """
+    portfolio_returns = _portfolio_returns(positions, returns)
+    if portfolio_returns is None:
+        return 0.0
+
+    pr = portfolio_returns.dropna()
+    if len(pr) == 0:
+        return 0.0
+
     if method == "historical":
-        # Create portfolio returns
-        total_value = sum(positions.values())
-        weights = {k: v / total_value for k, v in positions.items()}
+        return float(np.percentile(pr, (1 - confidence) * 100))
 
-        portfolio_returns = pd.Series(0.0, index=next(iter(returns.values())).index)
-        for symbol, weight in weights.items():
-            if symbol in returns:
-                portfolio_returns += returns[symbol] * weight
+    if method == "parametric":
+        mu = float(pr.mean())
+        sigma = float(pr.std())
+        z = NormalDist().inv_cdf(1 - confidence)  # negative, e.g. -1.645
+        return float(mu + z * sigma)
 
-        return np.percentile(portfolio_returns.dropna(), (1 - confidence) * 100)
+    if method == "monte_carlo":
+        rng = np.random.default_rng(seed)
+        mu = float(pr.mean())
+        sigma = float(pr.std())
+        samples = mu + sigma * rng.standard_normal(n_simulations)
+        return float(np.percentile(samples, (1 - confidence) * 100))
 
-    return 0.0
+    raise ValueError(
+        f"Unknown VaR method: {method!r} (expected 'historical', 'parametric' or 'monte_carlo')"
+    )
 
 
 def kelly_criterion(
@@ -430,31 +547,68 @@ def risk_of_ruin(
     payoff_ratio: float,
     risk_per_trade: float,
     target_ruin: float = 0.01
-) -> float:
-    """Calculate risk of ruin.
+) -> Optional[float]:
+    """Estimate the probability of ruin for a FAVORABLE game.
 
-    Args:
-        win_prob: Win probability.
-        payoff_ratio: Average win / average loss.
-        risk_per_trade: Fraction risked per trade.
-        target_ruin: Target probability of ruin.
+    Model: fixed-fractional betting — each trade risks ``risk_per_trade``
+    (fraction f) of CURRENT equity; a win multiplies equity by
+    (1 + f * b), a loss by (1 - f), where b = payoff_ratio = avg win /
+    avg loss. "Ruin" means equity falling to ``target_ruin`` — a fraction
+    of the initial equity (default 0.01 = losing 99% of capital).
+
+    Favorable-game approximation (Brownian motion with drift / Wald's
+    identity), with p = win_prob, q = 1 - p:
+
+        drift   m  = p * ln(1 + f*b) + q * ln(1 - f)
+        var     s2 = p * q * (ln((1 + f*b) / (1 - f)))^2
+        ruin  ~= exp(-2 * m * L / s2),   L = ln(1 / target_ruin)
+
+    valid when the log-drift m > 0 (positive-expectancy game with
+    sensibly sized bets).
+
+    Limits:
+      - continuous-time approximation of a discrete random walk;
+      - assumes independent trades and fixed-fractional sizing;
+      - not meaningful for extreme per-trade risk.
 
     Returns:
-        Number of trades to reach target ruin probability.
+      - ``None`` for unfavorable/fair games (p * b <= 1) — the previous
+        implementation returned a misleading ``inf`` for every
+        win_prob <= 0.5 even with a large payoff ratio (e.g. p=0.4,
+        b=5 is favorable: p*b=2 > 1);
+      - ``1.0`` when p * b > 1 but the bet is oversized (m <= 0), where
+        ruin is certain in the limit;
+      - ``None`` for invalid inputs.
     """
-    if win_prob <= 0.5:
-        return float('inf')
+    if win_prob <= 0 or win_prob >= 1 or payoff_ratio <= 0 or risk_per_trade <= 0:
+        return None
+    if not (0 < target_ruin < 1):
+        return None
 
     p = win_prob
     q = 1 - win_prob
     b = payoff_ratio
+    f = risk_per_trade
 
-    # Risk of ruin formula
-    # R = ((1 - edge) / (1 + edge))^(capital / risk_per_trade)
-    # where edge = p - q/b
-    edge = p - q / b
-    if edge <= 0:
-        return float('inf')
+    # Unfavorable or fair game: no favorable-game ruin approximation exists.
+    if p * b <= 1.0:
+        return None
 
-    # Simplified approximation
-    return np.log(target_ruin) / np.log((1 - edge) / (1 + edge))
+    if f >= 1.0:
+        return 1.0  # Wagering everything: ruin is certain
+
+    up = np.log(1.0 + f * b)
+    down = np.log(1.0 - f)
+
+    # Log-drift per trade; <= 0 means equity drifts toward ruin with
+    # probability 1 in the limit (oversized bets even in a favorable game).
+    m = p * up + q * down
+    if m <= 0:
+        return 1.0
+
+    s2 = p * q * (up - down) ** 2
+    if s2 <= 0:
+        return None
+
+    L = float(np.log(1.0 / target_ruin))
+    return float(np.exp(-2.0 * m * L / s2))

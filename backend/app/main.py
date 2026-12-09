@@ -11,6 +11,7 @@ from jose import JWTError
 
 from app.core.config import settings
 from app.core.i18n import get_i18n_manager, validate_locale
+from app.core.security import validate_security_config
 from app.db.session import init_db, close_db
 from app.api.v1 import (
     auth,
@@ -40,6 +41,10 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifespan handler."""
+    # Fail fast on production security misconfiguration (missing key pair,
+    # default/weak SECRET_KEY) before serving any traffic.
+    validate_security_config()
+
     # Startup
     logger.info("Starting Trading Academy Backend...")
     await init_db()
@@ -206,13 +211,32 @@ async def root():
 # Health check (also at root level for load balancers)
 @app.get("/health", response_model=HealthResponse)
 async def root_health():
-    """Root health check."""
+    """Root health check — performs real database/Redis probes."""
+    from sqlalchemy import text
+    from app.db.session import async_session_maker
+    from redis.asyncio import Redis as AsyncRedis
+
+    database = "connected"
+    try:
+        async with async_session_maker() as session:
+            await session.execute(text("SELECT 1"))
+    except Exception:
+        database = "disconnected"
+
+    redis = "connected"
+    try:
+        client = AsyncRedis.from_url(settings.REDIS_URL)
+        await client.ping()
+        await client.close()
+    except Exception:
+        redis = "disconnected"
+
     return HealthResponse(
-        status="healthy",
+        status="healthy" if database == "connected" and redis == "connected" else "degraded",
         version=settings.APP_VERSION,
         environment=settings.ENVIRONMENT,
-        database="connected",
-        redis="connected",
+        database=database,
+        redis=redis,
     )
 
 

@@ -16,6 +16,53 @@ from app.core.config import settings
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 
+def _sign(payload: dict) -> str:
+    """Sign a JWT with the configured key pair.
+
+    Uses RS256 with the license key pair when configured. The symmetric
+    HS256/SECRET_KEY fallback exists ONLY for local development; in any
+    other environment signing without the key pair is a hard error (the
+    fallback secret is public knowledge from docker-compose/.env.example).
+    """
+    private_key = settings.license_private_key
+    if private_key:
+        return jwt.encode(payload, private_key, algorithm="RS256")
+    if settings.ENVIRONMENT == "development":
+        return jwt.encode(payload, settings.SECRET_KEY, algorithm="HS256")
+    raise RuntimeError(
+        "JWT signing key unavailable: LICENSE_PRIVATE_KEY_PATH is not set or "
+        "the file is missing. Refusing to fall back to HS256 outside development."
+    )
+
+
+def _decode(token: str) -> dict:
+    """Decode and signature-verify a JWT (mirror of :func:`_sign`)."""
+    public_key = settings.license_public_key
+    if public_key:
+        return jwt.decode(token, public_key, algorithms=["RS256"])
+    if settings.ENVIRONMENT == "development":
+        return jwt.decode(token, settings.SECRET_KEY, algorithms=["HS256"])
+    raise RuntimeError(
+        "JWT verification key unavailable: LICENSE_PUBLIC_KEY_PATH is not set or "
+        "the file is missing. Refusing to fall back to HS256 outside development."
+    )
+
+
+def validate_security_config() -> None:
+    """Fail fast at startup when production security requirements are unmet."""
+    if settings.ENVIRONMENT != "production":
+        return
+    problems = []
+    if not settings.license_private_key or not settings.license_public_key:
+        problems.append(
+            "license key pair missing (LICENSE_PRIVATE_KEY_PATH/LICENSE_PUBLIC_KEY_PATH)"
+        )
+    if len(settings.SECRET_KEY) < 32 or settings.SECRET_KEY.startswith("your-super-secret-key"):
+        problems.append("SECRET_KEY is missing, too short, or still the default value")
+    if problems:
+        raise RuntimeError("Production security misconfiguration: " + "; ".join(problems))
+
+
 def hash_password(password: str) -> str:
     """Hash a password."""
     return pwd_context.hash(password)
@@ -81,12 +128,7 @@ def create_access_token(
         license_tier=license_tier,
     )
 
-    private_key = settings.license_private_key
-    if not private_key:
-        # Fallback to symmetric for development
-        return jwt.encode(payload.model_dump(), settings.SECRET_KEY, algorithm="HS256")
-
-    return jwt.encode(payload.model_dump(), private_key, algorithm="RS256")
+    return _sign(payload.model_dump())
 
 
 def create_refresh_token(user_id: UUID, expires_delta: Optional[timedelta] = None) -> str:
@@ -114,9 +156,9 @@ def create_refresh_token(user_id: UUID, expires_delta: Optional[timedelta] = Non
 
     private_key = settings.license_private_key
     if not private_key:
-        return jwt.encode(payload.model_dump(), settings.SECRET_KEY, algorithm="HS256")
+        return _sign(payload.model_dump())
 
-    return jwt.encode(payload.model_dump(), private_key, algorithm="RS256")
+    return _sign(payload.model_dump())
 
 
 def decode_token(token: str) -> TokenPayload:
@@ -131,13 +173,7 @@ def decode_token(token: str) -> TokenPayload:
     Raises:
         JWTError: If token is invalid or expired.
     """
-    public_key = settings.license_public_key
-    if not public_key:
-        payload = jwt.decode(token, settings.SECRET_KEY, algorithms=["HS256"])
-    else:
-        payload = jwt.decode(token, public_key, algorithms=["RS256"])
-
-    return TokenPayload(**payload)
+    return TokenPayload(**_decode(token))
 
 
 def create_license_token(
@@ -169,11 +205,7 @@ def create_license_token(
         iat=int(now.timestamp()),
     )
 
-    private_key = settings.license_private_key
-    if not private_key:
-        return jwt.encode(payload.model_dump(), settings.SECRET_KEY, algorithm="HS256")
-
-    return jwt.encode(payload.model_dump(), private_key, algorithm="RS256")
+    return _sign(payload.model_dump())
 
 
 def verify_license_token(token: str) -> LicensePayload:
@@ -188,13 +220,7 @@ def verify_license_token(token: str) -> LicensePayload:
     Raises:
         JWTError: If token is invalid, expired, or tampered.
     """
-    public_key = settings.license_public_key
-    if not public_key:
-        payload = jwt.decode(token, settings.SECRET_KEY, algorithms=["HS256"])
-    else:
-        payload = jwt.decode(token, public_key, algorithms=["RS256"])
-
-    return LicensePayload(**payload)
+    return LicensePayload(**_decode(token))
 
 
 def is_token_expired(exp_timestamp: int) -> bool:

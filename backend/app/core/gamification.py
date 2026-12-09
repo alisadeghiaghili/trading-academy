@@ -546,6 +546,75 @@ class GamificationService:
 
             return leaderboard
 
+    # ===== Activity tracking (called from learning/trading flows) =====
+
+    async def record_lesson_completion(self, user_id: UUID) -> None:
+        """Register a completed lesson: counter, daily challenge, badges."""
+        async with get_db_context() as db:
+            user_xp = await self.get_or_create_user_xp(user_id, db)
+            user_xp.lessons_completed += 1
+            user_xp.updated_at = datetime.now(timezone.utc)
+            await db.commit()
+
+        await self.update_challenge_progress(user_id, ChallengeType.DAILY_LESSON, 1)
+        await self.evaluate_badges(user_id)
+
+    async def record_quiz_correct(self, user_id: UUID) -> None:
+        """Register a correctly answered quiz question."""
+        async with get_db_context() as db:
+            user_xp = await self.get_or_create_user_xp(user_id, db)
+            user_xp.quizzes_passed += 1
+            user_xp.updated_at = datetime.now(timezone.utc)
+            await db.commit()
+
+        await self.update_challenge_progress(user_id, ChallengeType.DAILY_QUIZ, 1)
+        await self.evaluate_badges(user_id)
+
+    async def record_trade_completion(self, user_id: UUID) -> None:
+        """Register a filled paper trade."""
+        async with get_db_context() as db:
+            user_xp = await self.get_or_create_user_xp(user_id, db)
+            user_xp.trades_completed += 1
+            user_xp.updated_at = datetime.now(timezone.utc)
+            await db.commit()
+
+        await self.update_challenge_progress(user_id, ChallengeType.DAILY_TRADE, 1)
+        await self.evaluate_badges(user_id)
+
+    async def evaluate_badges(self, user_id: UUID) -> None:
+        """Evaluate all badge criteria against the user's current stats.
+
+        Awards every unearned badge whose ``criteria`` target is met.
+        Supported criteria types: lessons_completed, quizzes_passed,
+        trades_completed, login_streak, level.
+        """
+        async with get_db_context() as db:
+            user_xp = await self.get_or_create_user_xp(user_id, db)
+
+            result = await db.execute(
+                select(UserBadge.badge_id).where(UserBadge.user_id == user_id)
+            )
+            earned_ids = {row[0] for row in result.all()}
+
+            counters = {
+                "lessons_completed": user_xp.lessons_completed,
+                "quizzes_passed": user_xp.quizzes_passed,
+                "trades_completed": user_xp.trades_completed,
+                "login_streak": user_xp.login_streak,
+                "level": user_xp.current_level,
+            }
+
+            result = await db.execute(select(Badge))
+            for badge in result.scalars().all():
+                if badge.id in earned_ids:
+                    continue
+                criteria = badge.criteria or {}
+                criteria_type = criteria.get("type")
+                target = criteria.get("target")
+                value = counters.get(criteria_type)
+                if value is not None and target is not None and value >= target:
+                    await self._award_badge(user_id, badge.code, db)
+
     async def _check_level_badges(self, user_id: UUID, level: int, db: AsyncSession) -> None:
         """Check and award level-based badges."""
         level_badges = {

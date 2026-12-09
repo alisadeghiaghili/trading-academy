@@ -1,0 +1,14 @@
+# Trading Academy backend messages — English.
+msgid ""
+msgstr ""
+"Language: en\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+
+msgid "validation_error"
+msgstr "The submitted data is invalid."
+
+msgid "database_error"
+msgstr "A database error occurred. Please try again later."
+
+msgid "invalid_token"
+msgstr "Invalid or expired authentication token."
