@@ -1,9 +1,11 @@
 """Risk management package."""
 
-from shared.trading_academy.risk.sizing import (
+from trading_academy.risk.sizing import (
     SizingMethod,
     PositionSizeResult,
     fixed_fractional_size,
+    kelly_wager_fraction,
+    kelly_position_size,
     kelly_size,
     volatility_based_size,
     fixed_risk_size,
@@ -20,6 +22,8 @@ __all__ = [
     "SizingMethod",
     "PositionSizeResult",
     "fixed_fractional_size",
+    "kelly_wager_fraction",
+    "kelly_position_size",
     "kelly_size",
     "volatility_based_size",
     "fixed_risk_size",

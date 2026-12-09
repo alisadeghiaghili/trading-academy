@@ -6,9 +6,9 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status, Query
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, func
 
-from app.db.session import get_db
+from app.db.session import get_db, get_db_context
 from app.db.models import User
 from app.db.gamification_models import (
     Badge,
@@ -138,19 +138,19 @@ async def update_challenge_progress(
 ) -> dict:
     """Manually update challenge progress."""
     service = get_gamification_service()
-    from app.db.gamification_models import ChallengeType
 
     # Find challenge
-    async with get_db() as db:
+    async with get_db_context() as db:
         result = await db.execute(
             select(DailyChallenge).where(DailyChallenge.id == challenge_id)
         )
         challenge = result.scalar_one_or_none()
         if not challenge:
             raise HTTPException(status_code=404, detail="Challenge not found")
+        challenge_type = challenge.challenge_type
 
     return await service.update_challenge_progress(
-        current_user.id, challenge.challenge_type, increment
+        current_user.id, challenge_type, increment
     )
 
 
@@ -158,8 +158,8 @@ async def update_challenge_progress(
 
 @router.get("/leaderboard")
 async def get_leaderboard(
-    category: str = Query("xp", regex="^(xp|trades|quiz|streak)$"),
-    period: str = Query("weekly", regex="^(daily|weekly|monthly|all_time)$"),
+    category: str = Query("xp", pattern="^(xp|trades|quiz|streak)$"),
+    period: str = Query("weekly", pattern="^(daily|weekly|monthly|all_time)$"),
     limit: int = Query(50, ge=1, le=100),
     current_user: User = Depends(get_current_user_dependency),
 ) -> dict:
@@ -392,7 +392,20 @@ async def submit_pattern_answer(
         raise HTTPException(status_code=404, detail="Pattern game not found")
 
     is_correct = user_answer == game.correct_answer
-    xp_earned = game.xp_reward if is_correct else 0
+
+    # XP is awarded only the FIRST time a game is answered correctly,
+    # so repeated correct submissions cannot be farmed.
+    xp_earned = 0
+    if is_correct:
+        previous_correct = await db.scalar(
+            select(func.count(PatternGameAttempt.id)).where(
+                (PatternGameAttempt.user_id == current_user.id)
+                & (PatternGameAttempt.game_id == game_id)
+                & (PatternGameAttempt.is_correct == True)  # noqa: E712
+            )
+        ) or 0
+        if previous_correct == 0:
+            xp_earned = game.xp_reward
 
     # Record attempt
     attempt = PatternGameAttempt(

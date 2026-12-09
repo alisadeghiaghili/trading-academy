@@ -1,5 +1,18 @@
 version: '3.8'
 
+# Shared backend image build — context is the REPO ROOT so the Dockerfile
+# can copy both backend/ and shared/ into the image.
+x-backend-build: &backend-build
+  context: .
+  dockerfile: backend/Dockerfile
+
+# Dev mounts: source is bind-mounted so edits are picked up live.
+# PYTHONPATH=/app (set in the image) makes `app` and `trading_academy`
+# resolve to these mounted directories.
+x-backend-volumes: &backend-volumes
+  - ./backend:/app
+  - ./shared/trading_academy:/app/trading_academy
+
 services:
   postgres:
     image: timescale/timescaledb:latest-pg16
@@ -32,9 +45,7 @@ services:
       retries: 5
 
   backend:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
+    build: *backend-build
     container_name: trading_academy_backend
     environment:
       - ENVIRONMENT=development
@@ -43,6 +54,8 @@ services:
       - REDIS_URL=redis://redis:6379/0
       - CELERY_BROKER_URL=redis://redis:6379/1
       - CELERY_RESULT_BACKEND=redis://redis:6379/2
+      # Development-only fallback value. In production the app REFUSES to
+      # start with this default (see app/core/security.py).
       - SECRET_KEY=${SECRET_KEY:-your-super-secret-key-change-in-production}
       - BACKEND_CORS_ORIGINS=["http://localhost:3000","http://localhost:5173"]
       - BINANCE_API_KEY=${BINANCE_API_KEY}
@@ -51,9 +64,7 @@ services:
       - NEWSAPI_KEY=${NEWSAPI_KEY}
     ports:
       - "8000:8000"
-    volumes:
-      - ./backend:/app
-      - ./shared:/app/shared
+    volumes: *backend-volumes
     depends_on:
       postgres:
         condition: service_healthy
@@ -62,9 +73,7 @@ services:
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 
   celery_worker:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
+    build: *backend-build
     container_name: trading_academy_celery
     environment:
       - ENVIRONMENT=development
@@ -72,9 +81,7 @@ services:
       - REDIS_URL=redis://redis:6379/0
       - CELERY_BROKER_URL=redis://redis:6379/1
       - CELERY_RESULT_BACKEND=redis://redis:6379/2
-    volumes:
-      - ./backend:/app
-      - ./shared:/app/shared
+    volumes: *backend-volumes
     depends_on:
       postgres:
         condition: service_healthy
@@ -83,9 +90,7 @@ services:
     command: celery -A app.tasks.celery_app worker --loglevel=info
 
   celery_beat:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
+    build: *backend-build
     container_name: trading_academy_celery_beat
     environment:
       - ENVIRONMENT=development
@@ -93,9 +98,7 @@ services:
       - REDIS_URL=redis://redis:6379/0
       - CELERY_BROKER_URL=redis://redis:6379/1
       - CELERY_RESULT_BACKEND=redis://redis:6379/2
-    volumes:
-      - ./backend:/app
-      - ./shared:/app/shared
+    volumes: *backend-volumes
     depends_on:
       postgres:
         condition: service_healthy
@@ -104,9 +107,7 @@ services:
     command: celery -A app.tasks.celery_app beat --loglevel=info
 
   flower:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
+    build: *backend-build
     container_name: trading_academy_flower
     environment:
       - CELERY_BROKER_URL=redis://redis:6379/1

@@ -1,12 +1,22 @@
-"""CoinGecko data fetcher implementation."""
+"""CoinGecko data fetcher implementation.
+
+NOTE: CoinGecko's REST API (free tier included) provides PRICE history via
+``/coins/{id}/market_chart`` but no true OHLCV candles. :meth:`fetch_ohlcv`
+therefore returns an empty DataFrame with a warning instead of fabricating
+candles; use :meth:`fetch_price_history` for real price-only data, or an
+exchange fetcher (e.g. Binance) for real candles.
+"""
 
 import asyncio
+import logging
 from datetime import datetime, timezone
 from typing import List, Optional
 import httpx
 import pandas as pd
 
-from shared.trading_academy.data_fetchers.base import BaseDataFetcher, OHLCV, TickerInfo, CacheMixin
+from trading_academy.data_fetchers.base import BaseDataFetcher, OHLCV, TickerInfo, CacheMixin
+
+logger = logging.getLogger(__name__)
 
 
 class CoinGeckoFetcher(BaseDataFetcher, CacheMixin):
@@ -291,16 +301,44 @@ class CoinGeckoFetcher(BaseDataFetcher, CacheMixin):
         end: Optional[datetime] = None,
         limit: int = 1000,
     ) -> pd.DataFrame:
-        """Fetch OHLCV data from CoinGecko (daily only for free tier)."""
+        """OHLCV candles are NOT available from CoinGecko.
+
+        The CoinGecko free tier (and its Pro REST API) exposes price history
+        via ``/coins/{id}/market_chart`` but no open/high/low/close candles.
+        The previous implementation fabricated candles with
+        ``open = high = low = close = price``, silently corrupting every
+        indicator computed from them. This method now returns an EMPTY
+        DataFrame and logs a clear warning.
+
+        For real price-only history use :meth:`fetch_price_history`; for
+        real candles use an exchange fetcher such as Binance.
+        """
+        logger.warning(
+            "CoinGecko does not provide OHLCV on the free tier; "
+            "use source='binance' (requested symbol=%r, timeframe=%r). "
+            "Returning an empty DataFrame.",
+            symbol,
+            timeframe,
+        )
+        return pd.DataFrame()
+
+    async def fetch_price_history(
+        self,
+        symbol: str,
+        start: Optional[datetime] = None,
+        end: Optional[datetime] = None,
+        limit: int = 1000,
+    ) -> pd.DataFrame:
+        """Fetch real PRICE-ONLY history via ``/coins/{id}/market_chart``.
+
+        This is genuine price data (one point per interval) — NOT candles.
+        The returned DataFrame has columns: timestamp, price, volume,
+        market_cap. Do not feed it to indicators that need open/high/low.
+        """
         coin_id = self._get_coin_id(symbol)
 
-        # CoinGecko free tier only supports daily data
-        if timeframe != "1d":
-            # For other timeframes, would need Pro or different source
-            return pd.DataFrame()
-
         # Check cache
-        cache_key = f"coingecko_{coin_id}_{timeframe}_{start}_{end}_{limit}"
+        cache_key = f"coingecko_price_{coin_id}_{start}_{end}_{limit}"
         cached = self._load_from_cache(cache_key, max_age_hours=24)
         if cached is not None:
             return cached
@@ -332,26 +370,21 @@ class CoinGeckoFetcher(BaseDataFetcher, CacheMixin):
             volumes = data.get("total_volumes", [])
             market_caps = data.get("market_caps", [])
 
-            # Build DataFrame
             df_data = []
             for i, (ts, price) in enumerate(prices):
                 dt = datetime.fromtimestamp(ts / 1000, tz=timezone.utc)
                 volume = volumes[i][1] if i < len(volumes) else 0
                 market_cap = market_caps[i][1] if i < len(market_caps) else 0
 
-                # For daily data, approximate OHLC from price
                 df_data.append({
                     "timestamp": dt,
-                    "open": price,
-                    "high": price,
-                    "low": price,
-                    "close": price,
+                    "price": price,
                     "volume": volume,
                     "market_cap": market_cap,
                 })
 
             df = pd.DataFrame(df_data)
-            df = df[["timestamp", "open", "high", "low", "close", "volume"]]
+            df = df.tail(limit).reset_index(drop=True)
 
             # Cache
             self._save_to_cache(cache_key, df)
@@ -362,7 +395,7 @@ class CoinGeckoFetcher(BaseDataFetcher, CacheMixin):
             raise ConnectionError(f"CoinGecko API error: {e}")
 
     async def fetch_ohlcv_async(self, *args, **kwargs) -> pd.DataFrame:
-        """Async alias."""
+        """Async alias (returns an empty DataFrame — see :meth:`fetch_ohlcv`)."""
         return await self.fetch_ohlcv(*args, **kwargs)
 
     async def fetch_ticker(self, symbol: str) -> TickerInfo:

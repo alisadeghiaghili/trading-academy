@@ -1,15 +1,13 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
-  TrendingUp,
   ArrowUpDown,
   DollarSign,
-  PieChart,
 } from "lucide-react";
 import { useAppStore } from "@/store";
 import { api } from "@/services/api";
 import { LoadingSpinner, ErrorMessage } from "@/components/common";
-import { formatCurrency, formatPercent, cn } from "@/utils";
+import { formatCurrency, formatPercent, cn, extractApiError } from "@/utils";
 
 const MAJOR_SYMBOLS = [
   { symbol: "BTC/USDT", name: "Bitcoin" },
@@ -31,13 +29,14 @@ export function TradingPage() {
   const [tradeStats, setTradeStats] = useState<any>(null);
   const [selectedSymbol, setSelectedSymbol] = useState("BTC/USDT");
   const [orderSide, setOrderSide] = useState<"buy" | "sell">("buy");
-  const [orderType, setOrderType] = useState<"market" | "limit" | "stop">("market");
+  // Backend supports market and limit only (stop_limit/trailing_stop → 400).
+  const [orderType, setOrderType] = useState<"market" | "limit">("market");
   const [quantity, setQuantity] = useState("");
   const [price, setPrice] = useState("");
-  const [stopPrice, setStopPrice] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [orderError, setOrderError] = useState<string | null>(null);
 
   useEffect(() => {
     const loadTrades = async () => {
@@ -50,7 +49,7 @@ export function TradingPage() {
         setTrades(tradesData.items || []);
         setTradeStats(statsData);
       } catch (err: any) {
-        setError(err.message);
+        setError(extractApiError(err));
       } finally {
         setIsLoading(false);
       }
@@ -60,20 +59,15 @@ export function TradingPage() {
 
   const handlePlaceOrder = async () => {
     setIsSubmitting(true);
+    setOrderError(null);
     try {
-      const orderData: any = {
+      await api.createTrade({
         symbol: selectedSymbol,
         side: orderSide,
-        order_type: orderType,
+        orderType,
         quantity: parseFloat(quantity),
-      };
-      if (orderType !== "market") {
-        orderData.price = parseFloat(price);
-      }
-      if (orderType === "stop") {
-        orderData.stop_price = parseFloat(stopPrice);
-      }
-      await api.createTrade(orderData);
+        ...(orderType === "limit" ? { price: parseFloat(price) } : {}),
+      });
       // Refresh trades
       const [tradesData, statsData] = await Promise.all([
         api.getTrades({ pageSize: 20 }),
@@ -83,9 +77,10 @@ export function TradingPage() {
       setTradeStats(statsData);
       setQuantity("");
       setPrice("");
-      setStopPrice("");
     } catch (err: any) {
-      setError(err.message);
+      // Surface the backend message (e.g. "no market data for symbol")
+      // instead of the raw axios error.
+      setOrderError(extractApiError(err));
     } finally {
       setIsSubmitting(false);
     }
@@ -114,7 +109,7 @@ export function TradingPage() {
 
           {/* Symbol Selector */}
           <div>
-            <label className="label">{t("trading.symbol")}</label>
+            <label className="label">{t("app.symbol")}</label>
             <select
               value={selectedSymbol}
               onChange={(e) => setSelectedSymbol(e.target.value)}
@@ -152,23 +147,22 @@ export function TradingPage() {
             </button>
           </div>
 
-          {/* Order Type */}
+          {/* Order Type — backend supports market and limit only */}
           <div>
-            <label className="label">{t("trading.order_type")}</label>
+            <label className="label">{t("app.order_type")}</label>
             <select
               value={orderType}
-              onChange={(e) => setOrderType(e.target.value as any)}
+              onChange={(e) => setOrderType(e.target.value as "market" | "limit")}
               className="input"
             >
               <option value="market">{t("trading.market")}</option>
               <option value="limit">{t("trading.limit")}</option>
-              <option value="stop">{t("trading.stop")}</option>
             </select>
           </div>
 
           {/* Quantity */}
           <div>
-            <label className="label">{t("trading.qty")}</label>
+            <label className="label">{t("trading.quantity")}</label>
             <input
               type="number"
               value={quantity}
@@ -180,8 +174,8 @@ export function TradingPage() {
             />
           </div>
 
-          {/* Price (for limit/stop) */}
-          {orderType !== "market" && (
+          {/* Price (limit orders only) */}
+          {orderType === "limit" && (
             <div>
               <label className="label">{t("trading.price")}</label>
               <input
@@ -195,31 +189,23 @@ export function TradingPage() {
             </div>
           )}
 
-          {/* Stop Price */}
-          {orderType === "stop" && (
-            <div>
-              <label className="label">{t("trading.stop_price")}</label>
-              <input
-                type="number"
-                value={stopPrice}
-                onChange={(e) => setStopPrice(e.target.value)}
-                className="input"
-                placeholder="49000"
-                min="0"
-              />
+          {/* Order error (backend message, e.g. unsupported symbol) */}
+          {orderError && (
+            <div className="p-3 rounded-lg bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 text-sm text-red-700 dark:text-red-300">
+              {orderError}
             </div>
           )}
 
           {/* Place Order Button */}
           <button
             onClick={handlePlaceOrder}
-            disabled={isSubmitting || !quantity}
+            disabled={isSubmitting || !quantity || (orderType === "limit" && !price)}
             className={cn(
               "w-full py-3 rounded-lg font-bold text-white transition-colors",
               orderSide === "buy"
                 ? "bg-green-600 hover:bg-green-700"
                 : "bg-red-600 hover:bg-red-700",
-              (isSubmitting || !quantity) && "opacity-50 cursor-not-allowed"
+              (isSubmitting || !quantity || (orderType === "limit" && !price)) && "opacity-50 cursor-not-allowed"
             )}
           >
             {isSubmitting ? (
@@ -245,11 +231,11 @@ export function TradingPage() {
               <p className="text-xl font-bold text-surface-900 dark:text-surface-50">{formatPercent(tradeStats?.winRate || 0)}</p>
             </div>
             <div className="card p-4 text-center">
-              <p className="text-sm text-surface-500">{t("trades")}</p>
+              <p className="text-sm text-surface-500">{t("app.trades")}</p>
               <p className="text-xl font-bold text-surface-900 dark:text-surface-50">{tradeStats?.totalTrades || 0}</p>
             </div>
             <div className="card p-4 text-center">
-              <p className="text-sm text-surface-500">{t("open")}</p>
+              <p className="text-sm text-surface-500">{t("app.open")}</p>
               <p className="text-xl font-bold text-surface-900 dark:text-surface-50">{tradeStats?.openTrades || 0}</p>
             </div>
           </div>
@@ -263,13 +249,13 @@ export function TradingPage() {
               <table className="w-full text-sm">
                 <thead className="bg-surface-50 dark:bg-surface-800/50">
                   <tr>
-                    <th className="text-left p-3 font-medium text-surface-600 dark:text-surface-400">{t("trading.time")}</th>
-                    <th className="text-left p-3 font-medium text-surface-600 dark:text-surface-400">{t("trading.symbol")}</th>
-                    <th className="text-left p-3 font-medium text-surface-600 dark:text-surface-400">{t("trading.side")}</th>
-                    <th className="text-right p-3 font-medium text-surface-600 dark:text-surface-400">{t("trading.qty")}</th>
+                    <th className="text-left p-3 font-medium text-surface-600 dark:text-surface-400">{t("app.time")}</th>
+                    <th className="text-left p-3 font-medium text-surface-600 dark:text-surface-400">{t("app.symbol")}</th>
+                    <th className="text-left p-3 font-medium text-surface-600 dark:text-surface-400">{t("app.side")}</th>
+                    <th className="text-right p-3 font-medium text-surface-600 dark:text-surface-400">{t("trading.quantity")}</th>
                     <th className="text-right p-3 font-medium text-surface-600 dark:text-surface-400">{t("trading.price")}</th>
                     <th className="text-right p-3 font-medium text-surface-600 dark:text-surface-400">{t("trading.pnl")}</th>
-                    <th className="text-center p-3 font-medium text-surface-600 dark:text-surface-400">{t("trading.status")}</th>
+                    <th className="text-center p-3 font-medium text-surface-600 dark:text-surface-400">{t("app.status")}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-surface-200 dark:divide-surface-700">

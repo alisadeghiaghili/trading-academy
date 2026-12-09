@@ -17,10 +17,12 @@ from sqlalchemy import (
     UniqueConstraint,
     func,
 )
-from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.db.base import Base
+from app.db.base import JSONType, Base
+
+# Paper-trading wallet: every user starts with this many simulated funds.
+PAPER_STARTING_BALANCE: float = 10_000.0
 
 
 class UserRole(str, enum.Enum):
@@ -111,6 +113,7 @@ class User(Base):
     progress: Mapped[list["UserProgress"]] = relationship(back_populates="user", cascade="all, delete-orphan")
     trades: Mapped[list["PaperTrade"]] = relationship(back_populates="user", cascade="all, delete-orphan")
     quiz_attempts: Mapped[list["QuizAttempt"]] = relationship(back_populates="user", cascade="all, delete-orphan")
+    wallet: Mapped[Optional["Wallet"]] = relationship(back_populates="user", uselist=False, cascade="all, delete-orphan")
 
     __table_args__ = (
         Index("ix_users_email_active", "email", "is_active"),
@@ -134,7 +137,7 @@ class License(Base):
     issued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     revoked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
-    extra: Mapped[dict] = mapped_column("metadata", JSONB, default=dict, nullable=False)
+    extra: Mapped[dict] = mapped_column("metadata", JSONType, default=dict, nullable=False)
 
     # Relationships
     user: Mapped["User"] = relationship(back_populates="licenses")
@@ -188,7 +191,7 @@ class Lesson(Base):
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False)
     lesson_type: Mapped[LessonType] = mapped_column(Enum(LessonType, native_enum=False), nullable=False)
-    content: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)  # Notebook content, quiz questions, etc.
+    content: Mapped[dict] = mapped_column(JSONType, default=dict, nullable=False)  # Notebook content, quiz questions, etc.
     order: Mapped[int] = mapped_column(Integer, nullable=False)
     estimated_minutes: Mapped[int] = mapped_column(Integer, default=30, nullable=False)
     required_tier: Mapped[UserRole] = mapped_column(
@@ -228,7 +231,7 @@ class UserProgress(Base):
     score: Mapped[Optional[float]] = mapped_column(nullable=True)
     completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     time_spent_seconds: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    extra: Mapped[dict] = mapped_column("metadata", JSONB, default=dict, nullable=False)
+    extra: Mapped[dict] = mapped_column("metadata", JSONType, default=dict, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -254,11 +257,11 @@ class QuizQuestion(Base):
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     lesson_id: Mapped[UUID] = mapped_column(ForeignKey("lessons.id", ondelete="CASCADE"), nullable=False, index=True)
-    question_text: Mapped[dict] = mapped_column(JSONB, nullable=False)  # i18n: {en: "...", fa: "...", de: "..."}
+    question_text: Mapped[dict] = mapped_column(JSONType, nullable=False)  # i18n: {en: "...", fa: "...", de: "..."}
     question_type: Mapped[str] = mapped_column(String(50), nullable=False)  # single_choice, multiple_choice, true_false, numeric
-    options: Mapped[list[dict]] = mapped_column(JSONB, nullable=False)  # i18n options
-    correct_answer: Mapped[dict] = mapped_column(JSONB, nullable=False)
-    explanation: Mapped[dict] = mapped_column(JSONB, nullable=False)  # i18n explanation
+    options: Mapped[list[dict]] = mapped_column(JSONType, nullable=False)  # i18n options
+    correct_answer: Mapped[dict] = mapped_column(JSONType, nullable=False)
+    explanation: Mapped[dict] = mapped_column(JSONType, nullable=False)  # i18n explanation
     difficulty: Mapped[int] = mapped_column(Integer, default=1, nullable=False)  # 1-5
     order: Mapped[int] = mapped_column(Integer, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
@@ -280,7 +283,7 @@ class QuizAttempt(Base):
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     question_id: Mapped[UUID] = mapped_column(ForeignKey("quiz_questions.id", ondelete="CASCADE"), nullable=False, index=True)
-    user_answer: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    user_answer: Mapped[dict] = mapped_column(JSONType, nullable=False)
     is_correct: Mapped[bool] = mapped_column(Boolean, nullable=False)
     time_spent_seconds: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     attempted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
@@ -315,7 +318,7 @@ class PaperTrade(Base):
     pnl: Mapped[float] = mapped_column(default=0.0, nullable=False)
     strategy_name: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    tags: Mapped[list[str]] = mapped_column(JSONB, default=list, nullable=False)
+    tags: Mapped[list[str]] = mapped_column(JSONType, default=list, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False, index=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -331,6 +334,34 @@ class PaperTrade(Base):
     __table_args__ = (
         Index("ix_paper_trades_user_symbol", "user_id", "symbol"),
         Index("ix_paper_trades_user_status", "user_id", "status"),
+    )
+
+
+class Wallet(Base):
+    """Paper-trading wallet holding a user's simulated funds."""
+
+    __tablename__ = "wallets"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    user_id: Mapped[UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, unique=True, index=True
+    )
+    balance: Mapped[float] = mapped_column(default=PAPER_STARTING_BALANCE, nullable=False)
+    starting_balance: Mapped[float] = mapped_column(
+        default=PAPER_STARTING_BALANCE, nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+    # Relationships
+    user: Mapped["User"] = relationship(back_populates="wallet")
+
+    __table_args__ = (
+        Index("ix_wallets_user", "user_id"),
     )
 
 
@@ -355,3 +386,8 @@ class MarketData(Base):
         UniqueConstraint("symbol", "timeframe", "timestamp", "source", name="uq_market_data"),
         Index("ix_market_data_symbol_timeframe_timestamp", "symbol", "timeframe", "timestamp"),
     )
+
+
+# Import gamification models so that every table is registered on Base.metadata
+# (needed by init_db()/create_all and by Alembic autogenerate via app.db.models).
+from app.db import gamification_models  # noqa: E402,F401

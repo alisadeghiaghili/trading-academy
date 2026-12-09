@@ -46,6 +46,15 @@ export function ModuleDetailPage() {
   if (error) return <ErrorMessage message={error} onRetry={() => window.location.reload()} />;
   if (!module) return <ErrorMessage message={t("app.not_found")} />;
 
+  // Real duration: sum each lesson's estimatedMinutes from the API payload.
+  // Fallback: an explicitly-labeled estimate (never presented as real).
+  const realMinutes = lessons.reduce(
+    (sum: number, lesson: any) => sum + (Number(lesson.estimatedMinutes) || 0),
+    0
+  );
+  const hasRealDuration = lessons.length > 0 && realMinutes > 0;
+  const displayMinutes = hasRealDuration ? realMinutes : module.lessonsCount * 30;
+
   return (
     <div className="space-y-6">
       {/* Module Header */}
@@ -65,7 +74,11 @@ export function ModuleDetailPage() {
             </div>
             <div className="flex items-center gap-2">
               <Clock className="h-5 w-5" />
-              <span>{module.lessonsCount * 30} {t("modules.minutes")}</span>
+              <span>
+                {hasRealDuration ? "" : "~"}
+                {displayMinutes} {t("modules.minutes")}
+                {!hasRealDuration && ` · ${t("modules.duration_estimate")}`}
+              </span>
             </div>
           </div>
         </div>

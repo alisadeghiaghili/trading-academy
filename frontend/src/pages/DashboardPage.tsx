@@ -18,7 +18,7 @@ import { formatCurrency, formatPercent, formatTimeAgo, cn } from "@/utils";
 
 export function DashboardPage() {
   const { t } = useTranslation();
-  const { fetchModules, fetchTradeStats, fetchProgressSummary, fetchCoachingAnalysis, modules, tradeStats, progressSummary, coachingAnalysis } = useAppStore();
+  const { fetchModules, fetchTradeStats, fetchWallet, fetchProgressSummary, modules, tradeStats, wallet, progressSummary } = useAppStore();
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -29,8 +29,8 @@ export function DashboardPage() {
         await Promise.all([
           fetchModules(),
           fetchTradeStats(),
+          fetchWallet(),
           fetchProgressSummary(),
-          fetchCoachingAnalysis(),
         ]);
       } catch (err: any) {
         setError(err.message);
@@ -39,7 +39,7 @@ export function DashboardPage() {
       }
     };
     loadData();
-  }, [fetchModules, fetchTradeStats, fetchProgressSummary, fetchCoachingAnalysis]);
+  }, [fetchModules, fetchTradeStats, fetchWallet, fetchProgressSummary]);
 
   if (isLoading) return <LoadingSpinner size="lg" label={t("app.loading")} />;
   if (error) return <ErrorMessage message={error} onRetry={() => window.location.reload()} />;
@@ -53,13 +53,18 @@ export function DashboardPage() {
     },
     {
       label: t("portfolio.value"),
-      value: formatCurrency((tradeStats?.totalPnl || 0) + 10000),
+      value: formatCurrency(wallet?.balance ?? 0),
       icon: <Briefcase className="h-6 w-6" />,
       color: "text-green-600 bg-green-100",
     },
     {
       label: t("portfolio.total_return"),
-      value: formatPercent(tradeStats?.totalPnl || 0, 2),
+      value: formatPercent(
+        wallet && wallet.startingBalance > 0
+          ? (wallet.totalPnl / wallet.startingBalance) * 100
+          : 0,
+        2
+      ),
       icon: <TrendingUp className="h-6 w-6" />,
       color: "text-purple-600 bg-purple-100",
     },
@@ -153,7 +158,7 @@ export function DashboardPage() {
                 <p className="text-sm text-surface-500">{t("trading.trade_history")}</p>
               </div>
               <div>
-                <p className="text-2xl font-bold {tradeStats?.totalPnl >= 0 ? 'text-green-600' : 'text-red-600'}">
+                <p className={cn("text-2xl font-bold", (tradeStats?.totalPnl || 0) >= 0 ? "text-green-600" : "text-red-600")}>
                   {formatCurrency(tradeStats?.totalPnl || 0)}
                 </p>
                 <p className="text-sm text-surface-500">{t("trading.pnl")}</p>

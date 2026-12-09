@@ -19,20 +19,20 @@ Trading Academy is a full-stack web application designed to take you from comple
 - **Guided Tutorials**: Step-by-step interactive walkthroughs
 - **Pattern Recognition Games**: Identify chart patterns on real-looking charts
 
-### 🎮 Gamification (Better than Trading Game)
+### 🎮 Gamification
 - **XP System**: 20 levels from Beginner to Legend
-- **15+ Achievement Badges**: Bronze → Silver → Gold → Platinum → Diamond tiers
+- **15 Achievement Badges**: Bronze → Silver → Gold → Diamond tiers
 - **Daily Challenges**: Earn XP and coins for completing lessons, quizzes, and trades
-- **Login Streaks**: Escalating rewards for daily engagement (up to 30-day streaks)
+- **Login Streaks**: Escalating rewards for daily engagement
 - **Leaderboards**: Compete in 4 categories — XP, Trades, Quizzes, Streaks
 - **Daily Rewards**: Claim login bonuses every day
 
 ### 📈 Paper Trading
-- **Simulated Exchange**: Practice with virtual funds
-- **Order Types**: Market, Limit, Stop-Limit, Trailing Stop
+- **Simulated Exchange**: Practice with a 10,000-fund virtual wallet per user
+- **Order Types**: Market (instant fill at latest market price) and Limit (queued, filled when the market crosses your price)
 - **Trade Journal**: Track and review all your trades
-- **Performance Analytics**: Win rate, P&L, Sharpe ratio, max drawdown
-- **Real-time Charts**: TradingView lightweight charts with indicators
+- **Performance Analytics**: Win rate, realized P&L, per-symbol breakdown
+- **Real-time Charts**: TradingView lightweight charts
 
 ### 📊 Analysis Tools
 - **Technical Indicators**: SMA, EMA, RSI, MACD, Bollinger Bands, ATR, Supertrend, Ichimoku
@@ -42,8 +42,8 @@ Trading Academy is a full-stack web application designed to take you from comple
 - **Position Sizing**: Fixed Fractional, Kelly Criterion, Volatility-based
 
 ### 🤖 Adaptive Coaching
-- **Trade Analysis**: AI-powered feedback on every trade
-- **Mistake Detection**: Identifies emotional trading, revenge trading, overtrading
+- **Trade Review**: Rule-based feedback engine for every closed trade
+- **Mistake Detection**: Flags oversized positions and poor risk/reward setups
 - **Personalized Recommendations**: Lesson suggestions based on your weaknesses
 - **Progress Tracking**: Visual dashboards for learning and trading performance
 
@@ -99,13 +99,18 @@ trading_academy/
 git clone https://github.com/alisadeghiaghili/trading-academy.git
 cd trading-academy
 cp backend/.env.example backend/.env
-docker-compose up -d
-# Seed the database
+docker-compose up -d --build
+# Seed the database (curriculum + gamification content)
 docker-compose exec backend python -m app.seed_data
+docker-compose exec backend python -m app.seed_gamification
 ```
 
 ### Manual Setup
 ```bash
+# Shared analysis library (provides the `trading_academy` package used by
+# the backend's market-data tasks)
+pip install -e shared
+
 # Backend
 cd backend
 pip install -r requirements.txt
@@ -113,12 +118,30 @@ cp .env.example .env
 # Configure DATABASE_URL and REDIS_URL in .env
 alembic upgrade head
 python -m app.seed_data
+python -m app.seed_gamification
 uvicorn app.main:app --reload
 
 # Frontend
 cd frontend
 npm install
 npm run dev
+```
+
+### Market Data
+Paper-trading market orders fill at the latest ingested market price. To
+populate the market-data table, start the Celery worker + beat (included in
+`docker-compose up`) — `update_all_symbols` runs every 5 minutes using
+Binance's public endpoints (no API key required; keys are optional). You can
+also trigger it manually:
+
+```bash
+docker-compose exec celery_worker celery -A app.tasks.celery_app call app.tasks.market_data.update_all_symbols
+```
+
+### Tests
+```bash
+cd backend && pytest        # runs against SQLite — no PostgreSQL required
+cd frontend && npm run build && npm run i18n:check
 ```
 
 ### Access Points
@@ -139,13 +162,18 @@ Interactive API documentation is available at:
 | Category | Endpoint | Description |
 |----------|----------|-------------|
 | Auth | `POST /api/v1/auth/register` | Register new user |
-| Auth | `POST /api/v1/auth/login` | Login (OAuth2) |
+| Auth | `POST /api/v1/auth/login` | Login (OAuth2 form) |
+| Auth | `POST /api/v1/auth/refresh` | Refresh access token |
 | Modules | `GET /api/v1/modules` | List learning modules |
 | Lessons | `GET /api/v1/lessons/{id}` | Get lesson with progress |
-| Trading | `POST /api/v1/trades` | Place paper trade |
+| Trading | `POST /api/v1/trades` | Place paper trade (market/limit) |
+| Trading | `GET /api/v1/trades/wallet` | Wallet balance, P&L, open positions |
 | Gamification | `GET /api/v1/gamification/profile` | Get XP, badges, streaks |
 | Gamification | `GET /api/v1/gamification/leaderboard` | Get leaderboard |
 | Market Data | `GET /api/v1/market-data/ohlcv` | Get OHLCV data |
+
+All JSON responses use **camelCase** field names; request bodies accept both
+camelCase and snake_case.
 
 ## 🛠️ Tech Stack
 
@@ -170,9 +198,14 @@ Interactive API documentation is available at:
 
 ### Shared Library
 - **pandas / numpy** — Data analysis
-- **TA-Lib / pandas-ta** — Technical indicators
-- **scikit-learn** — Machine learning for coaching
-- **httpx** — Async HTTP client for data fetchers
+- **httpx** — Async HTTP client for data fetchers (Binance, CoinGecko)
+
+The shared analysis library (`shared/`) provides technical indicators,
+heuristic pattern detectors, a vectorized backtesting engine with
+walk-forward support, and risk/position-sizing mathematics. It is installed
+as the top-level `trading_academy` package and is used by the backend's
+market-data tasks; indicator/pattern outputs are educational heuristics, not
+investment signals.
 
 ## 📊 Curriculum
 

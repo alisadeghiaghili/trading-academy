@@ -1,5 +1,5 @@
 import axios, { AxiosError, AxiosInstance, InternalAxiosRequestConfig } from "axios";
-import { AuthTokens } from "@/types";
+import { AuthTokens, Wallet } from "@/types";
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || "/api/v1";
 
@@ -217,15 +217,19 @@ class ApiClient {
   async createTrade(trade: {
     symbol: string;
     side: string;
-    orderType: string;
+    orderType: "market" | "limit";
     quantity: number;
     price?: number;
-    stopPrice?: number;
     strategyName?: string;
     notes?: string;
     tags?: string[];
   }) {
     const { data } = await this.client.post("/trades", trade);
+    return data;
+  }
+
+  async getWallet(): Promise<Wallet> {
+    const { data } = await this.client.get("/trades/wallet");
     return data;
   }
 

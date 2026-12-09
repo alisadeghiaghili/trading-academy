@@ -6,7 +6,7 @@ from typing import List, Optional
 import httpx
 import pandas as pd
 
-from shared.trading_academy.data_fetchers.base import BaseDataFetcher, OHLCV, TickerInfo, CacheMixin
+from trading_academy.data_fetchers.base import BaseDataFetcher, OHLCV, TickerInfo, CacheMixin
 
 
 class BinanceFetcher(BaseDataFetcher, CacheMixin):
@@ -14,6 +14,31 @@ class BinanceFetcher(BaseDataFetcher, CacheMixin):
 
     BASE_URL = "https://api.binance.com"
     WS_BASE_URL = "wss://stream.binance.com:9443"
+
+    # Binance returns at most 1000 candles per request; cap the pagination
+    # loop so a huge requested range cannot hammer the API.
+    MAX_KLINE_REQUESTS = 20
+    MAX_KLINES_PER_REQUEST = 1000
+
+    # Milliseconds per interval (1M approximated as 30 days; calendar
+    # months vary in length).
+    INTERVAL_MS = {
+        "1m": 60_000,
+        "3m": 180_000,
+        "5m": 300_000,
+        "15m": 900_000,
+        "30m": 1_800_000,
+        "1h": 3_600_000,
+        "2h": 7_200_000,
+        "4h": 14_400_000,
+        "6h": 21_600_000,
+        "8h": 28_800_000,
+        "12h": 43_200_000,
+        "1d": 86_400_000,
+        "3d": 259_200_000,
+        "1w": 604_800_000,
+        "1M": 2_592_000_000,
+    }
 
     def __init__(
         self,
@@ -79,7 +104,14 @@ class BinanceFetcher(BaseDataFetcher, CacheMixin):
         end: Optional[datetime] = None,
         limit: int = 1000,
     ) -> pd.DataFrame:
-        """Fetch OHLCV data from Binance."""
+        """Fetch OHLCV candles from Binance, paginating beyond 1000 candles.
+
+        Binance returns at most 1000 candles per request, so this loops with
+        ``startTime``/``endTime`` parameters until the requested range is
+        covered, the API returns fewer candles than requested, ``limit``
+        candles have been collected, or ``MAX_KLINE_REQUESTS`` (20) requests
+        have been made.
+        """
         binance_symbol = self.normalize_symbol(symbol)
         interval = self._convert_timeframe(timeframe)
 
@@ -91,26 +123,48 @@ class BinanceFetcher(BaseDataFetcher, CacheMixin):
 
         client = await self._get_client()
 
-        params = {
-            "symbol": binance_symbol,
-            "interval": interval,
-            "limit": min(limit, 1000),
-        }
+        interval_ms = self.INTERVAL_MS.get(interval, 3_600_000)
+        end_ms = int(end.timestamp() * 1000) if end is not None else None
+        current_start = int(start.timestamp() * 1000) if start is not None else None
 
-        if start:
-            params["startTime"] = int(start.timestamp() * 1000)
-        if end:
-            params["endTime"] = int(end.timestamp() * 1000)
+        rows: List[list] = []
+        requests_made = 0
 
         try:
-            response = await client.get("/api/v3/klines", params=params)
-            response.raise_for_status()
-            data = response.json()
+            while len(rows) < limit and requests_made < self.MAX_KLINE_REQUESTS:
+                page_size = min(limit - len(rows), self.MAX_KLINES_PER_REQUEST)
+                params = {
+                    "symbol": binance_symbol,
+                    "interval": interval,
+                    "limit": page_size,
+                }
+                if current_start is not None:
+                    params["startTime"] = current_start
+                if end_ms is not None:
+                    params["endTime"] = end_ms
 
-            if not data:
+                response = await client.get("/api/v3/klines", params=params)
+                response.raise_for_status()
+                data = response.json()
+                requests_made += 1
+
+                if not data:
+                    break
+
+                rows.extend(data)
+
+                if len(data) < page_size:
+                    break  # API returned fewer candles than requested: range covered
+
+                # Advance past the last candle received and continue
+                current_start = int(data[-1][0]) + interval_ms
+                if end_ms is not None and current_start > end_ms:
+                    break
+
+            if not rows:
                 return pd.DataFrame()
 
-            df = pd.DataFrame(data, columns=[
+            df = pd.DataFrame(rows, columns=[
                 "timestamp", "open", "high", "low", "close", "volume",
                 "close_time", "quote_volume", "trades", "taker_buy_base",
                 "taker_buy_quote", "ignore"
@@ -121,8 +175,11 @@ class BinanceFetcher(BaseDataFetcher, CacheMixin):
             for col in ["open", "high", "low", "close", "volume"]:
                 df[col] = df[col].astype(float)
 
-            # Select relevant columns
+            # Select relevant columns, de-duplicate and trim to the limit
             df = df[["timestamp", "open", "high", "low", "close", "volume"]]
+            df = df.drop_duplicates(subset="timestamp", keep="first")
+            df = df.sort_values("timestamp")
+            df = df.tail(limit).reset_index(drop=True)
 
             # Cache result
             self._save_to_cache(cache_key, df)

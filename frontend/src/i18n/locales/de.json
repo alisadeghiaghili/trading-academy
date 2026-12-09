@@ -14,7 +14,32 @@
     "submit": "Absenden",
     "search": "Suchen...",
     "no_data": "Keine Daten verfügbar",
-    "coming_soon": "Demnächst verfügbar"
+    "coming_soon": "Demnächst verfügbar",
+    "view_all": "Alle anzeigen",
+    "not_found": "Nicht gefunden",
+    "progress": "Fortschritt",
+    "order_type": "Orderart",
+    "qty": "Menge",
+    "stop_price": "Stopkurs",
+    "time": "Zeit",
+    "symbol": "Symbol",
+    "side": "Seite",
+    "open": "Offen",
+    "status": "Status",
+    "trades": "Trades",
+    "total_trades": "Trades gesamt",
+    "open_trades": "Offene Trades",
+    "closed_trades": "Geschlossene Trades",
+    "best_trade": "Bester Trade",
+    "worst_trade": "Schlechtester Trade",
+    "winning_trades": "Gewonnene Trades",
+    "losing_trades": "Verlorene Trades",
+    "analyze": "Analysieren",
+    "progressing": "Im Fortschritt",
+    "pass": "Bestanden",
+    "fail": "Nicht bestanden",
+    "retake": "Wiederholen",
+    "previous": "Vorherige"
   },
   "nav": {
     "dashboard": "Dashboard",
@@ -92,7 +117,8 @@
     "lessons": "Lektionen",
     "minutes": "Min",
     "required_tier": "Erforderlich: {{tier}}",
-    "upgrade": "Upgrade für Zugriff"
+    "upgrade": "Upgrade für Zugriff",
+    "duration_estimate": "Geschätzt (~30 Min. pro Lektion)"
   },
   "lessons": {
     "title": "Lektionen",
@@ -171,7 +197,8 @@
     "pattern": "Handelsmuster",
     "emotional": "Emotionale Kontrolle",
     "discipline": "Disziplin-Score",
-    "consistency": "Konsistenz"
+    "consistency": "Konsistenz",
+    "empty": "Noch keine Coaching-Analyse — schließe Trades ab, um Feedback zu erhalten"
   },
   "settings": {
     "title": "Einstellungen",
@@ -207,6 +234,17 @@
     "validation": "Bitte Eingaben überprüfen",
     "server": "Serverfehler. Bitte später erneut versuchen.",
     "rate_limit": "Zu viele Anfragen. Bitte warten."
+  },
+  "events": {
+    "login": "Anmeldung",
+    "logout": "Abmeldung",
+    "edit": "Bearbeiten",
+    "delete": "Löschen",
+    "save": "Speichern",
+    "cancel": "Abbrechen",
+    "submit": "Absenden",
+    "view_all": "Alle anzeigen",
+    "progress": "Fortschritt"
   },
   "time": {
     "today": "Heute",

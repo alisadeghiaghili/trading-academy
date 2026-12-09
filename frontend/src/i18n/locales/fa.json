@@ -14,7 +14,32 @@
     "submit": "تأیید",
     "search": "جستجو...",
     "no_data": "داده‌ای موجود نیست",
-    "coming_soon": "به زودی"
+    "coming_soon": "به زودی",
+    "view_all": "مشاهده همه",
+    "not_found": "یافت نشد",
+    "progress": "پیشرفت",
+    "order_type": "نوع سفارش",
+    "qty": "تعداد",
+    "stop_price": "قیمت حد ضرر",
+    "time": "زمان",
+    "symbol": "نماد",
+    "side": "جهت",
+    "open": "باز",
+    "status": "وضعیت",
+    "trades": "معاملات",
+    "total_trades": "کل معاملات",
+    "open_trades": "معاملات باز",
+    "closed_trades": "معاملات بسته‌شده",
+    "best_trade": "بهترین معامله",
+    "worst_trade": "بدترین معامله",
+    "winning_trades": "معاملات برنده",
+    "losing_trades": "معاملات بازنده",
+    "analyze": "تحلیل",
+    "progressing": "در حال پیشرفت",
+    "pass": "قبول",
+    "fail": "رد",
+    "retake": "دوباره",
+    "previous": "قبلی"
   },
   "nav": {
     "dashboard": "داشبورد",
@@ -92,7 +117,8 @@
     "lessons": "درس",
     "minutes": "دقیقه",
     "required_tier": "نیازمند: {{tier}}",
-    "upgrade": "ارتقا برای دسترسی"
+    "upgrade": "ارتقا برای دسترسی",
+    "duration_estimate": "تقریبی (حدود ۳۰ دقیقه برای هر درس)"
   },
   "lessons": {
     "title": "دروس",
@@ -171,7 +197,8 @@
     "pattern": "الگوی معاملاتی",
     "emotional": "کنترل احساسات",
     "discipline": "امتیاز انضباط",
-    "consistency": "ثبات"
+    "consistency": "ثبات",
+    "empty": "هنوز تحلیلی از مربی وجود ندارد — برای دریافت بازخورد، معامله را کامل کنید"
   },
   "settings": {
     "title": "تنظیمات",
@@ -207,6 +234,17 @@
     "validation": "لطفاً ورودی خود را بررسی کنید",
     "server": "خطای سرور. لطفاً بعداً تلاش کنید.",
     "rate_limit": "تعداد درخواست‌ها زیاد است. لطفاً صبر کنید."
+  },
+  "events": {
+    "login": "ورود",
+    "logout": "خروج",
+    "edit": "ویرایش",
+    "delete": "حذف",
+    "save": "ذخیره",
+    "cancel": "انصراف",
+    "submit": "تأیید",
+    "view_all": "مشاهده همه",
+    "progress": "پیشرفت"
   },
   "time": {
     "today": "امروز",

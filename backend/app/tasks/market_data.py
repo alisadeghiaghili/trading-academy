@@ -11,8 +11,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.db.session import get_db_context
 from app.db.models import MarketData, User
-from shared.trading_academy.data_fetchers.binance import BinanceFetcher
-from shared.trading_academy.data_fetchers.coingecko import CoinGeckoFetcher
+from trading_academy.data_fetchers.binance import BinanceFetcher
+from trading_academy.data_fetchers.coingecko import CoinGeckoFetcher
 
 
 @shared_task(bind=True, max_retries=3, default_retry_delay=60)
@@ -93,6 +93,14 @@ async def _update_symbol_data_async(symbol: str, timeframe: str, source: str) ->
                     inserted += 1
 
             await db.commit()
+
+        # Match pending paper-trading limit orders against the newest price.
+        if not df.empty:
+            from app.core.trading import get_trading_engine
+
+            latest_close = float(df["close"].iloc[-1])
+            async with get_db_context() as db:
+                await get_trading_engine().match_pending_orders(db, symbol, latest_close)
 
         return {
             "symbol": symbol,

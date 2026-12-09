@@ -3,12 +3,14 @@
 from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordRequestForm
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 from uuid import UUID
 
 from app.core.config import settings
+from app.core.rate_limit import login_rate_limit, register_rate_limit
 from app.core.security import (
     hash_password,
     verify_password,
@@ -34,6 +36,7 @@ router = APIRouter(prefix="/auth", tags=["authentication"])
 @router.post("/register", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
 async def register(
     user_data: RegisterRequest,
+    _rate_limit: None = Depends(register_rate_limit),
     db: AsyncSession = Depends(get_db),
 ) -> UserResponse:
     """Register a new user."""
@@ -55,7 +58,15 @@ async def register(
         role=UserRole.FREE,
     )
     db.add(user)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:
+        # Concurrent registration with the same email (unique constraint).
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Email already registered",
+        )
     await db.refresh(user)
 
     return UserResponse.model_validate(user)
@@ -64,6 +75,7 @@ async def register(
 @router.post("/login", response_model=Token)
 async def login(
     form_data: OAuth2PasswordRequestForm = Depends(),
+    _rate_limit: None = Depends(login_rate_limit),
     db: AsyncSession = Depends(get_db),
 ) -> Token:
     """Login with email and password."""
@@ -170,7 +182,6 @@ async def logout() -> dict:
 
 
 # Dependency for getting current user
-from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from jose import JWTError
 
@@ -199,7 +210,7 @@ async def get_current_user_dependency(
     result = await db.execute(select(User).options(selectinload(User.licenses)).where(User.id == user_id))
     user = result.scalar_one_or_none()
 
-    if user is None:
+    if user is None or not user.is_active:
         raise credentials_exception
 
     return user

@@ -1,0 +1,14 @@
+# Trading Academy backend messages — Persian.
+msgid ""
+msgstr ""
+"Language: fa\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+
+msgid "validation_error"
+msgstr "دادهٔ ارسال‌شده نامعتبر است."
+
+msgid "database_error"
+msgstr "خطایی در پایگاه داده رخ داد. لطفاً بعداً دوباره تلاش کنید."
+
+msgid "invalid_token"
+msgstr "توکن احراز هویت نامعتبر یا منقضی است."

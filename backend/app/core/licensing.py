@@ -34,8 +34,11 @@ class LicenseManager:
             License key string.
         """
         # Format: TA-{tier}-{random}-{checksum}
+        # NOTE: the random part must never contain '-' — key verification
+        # splits on '-' and expects exactly 4 parts. token_urlsafe() uses
+        # the base64url alphabet which INCLUDES '-', so hex is used here.
         tier_prefix = tier.value.upper()[:3]
-        random_part = secrets.token_urlsafe(16)
+        random_part = secrets.token_hex(16)
         raw = f"TA-{tier_prefix}-{random_part}"
         checksum = self._calculate_checksum(raw)
         return f"{raw}-{checksum}"

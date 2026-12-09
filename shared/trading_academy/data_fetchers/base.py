@@ -188,14 +188,23 @@ class CacheMixin:
             return None
 
     def _save_to_cache(self, key: str, data: pd.DataFrame) -> None:
-        """Save DataFrame to cache.
+        """Save DataFrame to cache (best effort; caching is optional).
+
+        Requires a parquet engine (e.g. pyarrow); if none is installed the
+        cache write is skipped with a warning instead of breaking fetching.
 
         Args:
             key: Cache key.
             data: DataFrame to cache.
         """
+        import logging
         import os
 
-        os.makedirs(self.cache_dir, exist_ok=True)
-        path = self._get_cache_path(key)
-        data.to_parquet(path, index=False)
+        logger = logging.getLogger(__name__)
+
+        try:
+            os.makedirs(self.cache_dir, exist_ok=True)
+            path = self._get_cache_path(key)
+            data.to_parquet(path, index=False)
+        except Exception as exc:  # parquet engine missing, disk full, ...
+            logger.warning("Cache write skipped for key %s: %s", key, exc)

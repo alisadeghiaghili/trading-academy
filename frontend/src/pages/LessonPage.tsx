@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useParams, Link } from "react-router-dom";
 import { useTranslation } from "react-i18next";
+import DOMPurify from "dompurify";
 import {
   BookOpen,
   ChevronLeft,
@@ -11,7 +12,7 @@ import {
 import { useAppStore } from "@/store";
 import { api } from "@/services/api";
 import { LoadingSpinner, ErrorMessage } from "@/components/common";
-import { cn } from "@/utils";
+import { cn, extractApiError } from "@/utils";
 
 export function LessonPage() {
   const { t } = useTranslation();
@@ -40,7 +41,7 @@ export function LessonPage() {
           await api.startLesson(lessonId!);
         }
       } catch (err: any) {
-        setError(err.message);
+        setError(extractApiError(err));
       } finally {
         setIsLoading(false);
       }
@@ -54,7 +55,7 @@ export function LessonPage() {
       const result = await api.completeLesson(lessonId!);
       setProgress(result);
     } catch (err: any) {
-      setError(err.message);
+      setError(extractApiError(err));
     } finally {
       setIsCompleting(false);
     }
@@ -97,7 +98,7 @@ export function LessonPage() {
         {progress && (
           <div className="mt-4 pt-4 border-t border-surface-200 dark:border-surface-700">
             <div className="flex items-center justify-between text-sm text-surface-600 dark:text-surface-400 mb-2">
-              <span>{t("lessons.progress")}</span>
+              <span>{t("app.progress")}</span>
               <span className="capitalize">{progress.status?.replace("_", " ")}</span>
             </div>
             <div className="w-full bg-surface-200 dark:bg-surface-700 rounded-full h-2">
@@ -119,7 +120,8 @@ export function LessonPage() {
       <div className="card p-6">
         <div className="lesson-content space-y-6">
           {content?.html ? (
-            <div dangerouslySetInnerHTML={{ __html: content.html }} />
+            // Lesson HTML comes from the API — sanitize before rendering.
+            <div dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(content.html) }} />
           ) : (
             <div className="prose max-w-none dark:text-surface-300">
               {content?.questions ? (
@@ -167,6 +169,7 @@ function QuizSection({ lessonId, questions, onComplete }: { lessonId: string; qu
   const [submitted, setSubmitted] = useState(false);
   const [score, setScore] = useState(0);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   const currentQuestion = questions[currentIndex];
 
@@ -176,7 +179,10 @@ function QuizSection({ lessonId, questions, onComplete }: { lessonId: string; qu
 
   const handleSubmitAll = async () => {
     setIsSubmitting(true);
+    setSubmitError(null);
     let correct = 0;
+    let failures = 0;
+    let lastError: string | null = null;
     for (const q of questions) {
       const userAnswer = answers[q.id];
       if (userAnswer) {
@@ -187,10 +193,20 @@ function QuizSection({ lessonId, questions, onComplete }: { lessonId: string; qu
             timeSpentSeconds: 5,
           });
           if (result.isCorrect) correct++;
-        } catch (err) {}
+        } catch (err: any) {
+          failures++;
+          lastError = extractApiError(err);
+        }
       }
     }
     setScore(correct);
+    if (failures > 0) {
+      // Never swallow submit failures silently — tell the user how many
+      // attempts failed and why.
+      setSubmitError(
+        `${failures}/${questions.length} answer(s) could not be submitted.${lastError ? ` ${lastError}` : ""}`
+      );
+    }
     setSubmitted(true);
     setIsSubmitting(false);
   };
@@ -198,13 +214,18 @@ function QuizSection({ lessonId, questions, onComplete }: { lessonId: string; qu
   if (submitted) {
     return (
       <div className="text-center py-8">
+        {submitError && (
+          <div className="mb-4 p-3 rounded-lg bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 text-sm text-red-700 dark:text-red-300">
+            {submitError}
+          </div>
+        )}
         <Award className={cn("h-16 w-16 mx-auto mb-4", score >= questions.length * 0.7 ? "text-green-600" : "text-yellow-600")} />
         <h2 className="text-2xl font-bold text-surface-900 dark:text-surface-50 mb-2">{t("lessons.score")}: {score}/{questions.length}</h2>
         <p className="text-surface-600 dark:text-surface-400 mb-6">
           {score >= questions.length * 0.7 ? t("lessons.pass") : t("lessons.fail")}
         </p>
         <div className="flex justify-center gap-4">
-          <button onClick={() => { setCurrentIndex(0); setSubmitted(false); setScore(0); setAnswers({}); }} className="btn-secondary">
+          <button onClick={() => { setCurrentIndex(0); setSubmitted(false); setScore(0); setAnswers({}); setSubmitError(null); }} className="btn-secondary">
             {t("lessons.retake")}
           </button>
           <button onClick={onComplete} className="btn-primary">{t("lessons.complete")}</button>
@@ -268,7 +289,7 @@ function QuizSection({ lessonId, questions, onComplete }: { lessonId: string; qu
                 onClick={() => setCurrentIndex((i) => i + 1)}
                 className="btn-primary btn-sm"
               >
-                {t("lessons.next")}
+                {t("app.next")}
               </button>
             ) : (
               <button
@@ -276,7 +297,7 @@ function QuizSection({ lessonId, questions, onComplete }: { lessonId: string; qu
                 disabled={isSubmitting}
                 className="btn-primary"
               >
-                {isSubmitting ? <span className="spinner spinner-sm" /> : t("lessons.submit")}
+                {isSubmitting ? <span className="spinner spinner-sm" /> : t("app.submit")}
               </button>
             )}
           </div>

@@ -22,9 +22,10 @@ router = APIRouter(prefix="/licenses", tags=["licenses"])
 @router.post("/validate", response_model=LicenseValidationResponse)
 async def validate_license(
     request: LicenseValidationRequest,
+    current_user: User = Depends(get_current_user_dependency),
     db: AsyncSession = Depends(get_db),
 ) -> LicenseValidationResponse:
-    """Validate a license key."""
+    """Validate a license key (requires authentication to prevent key enumeration)."""
     license_manager = get_license_manager()
 
     result = await db.execute(

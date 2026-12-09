@@ -88,6 +88,30 @@ export function debounce<T extends (...args: any[]) => any>(
   };
 }
 
+/**
+ * Extract a human-readable message from an API error.
+ * Handles the backend error shapes: `{ error }`, `{ message }`, FastAPI
+ * `{ detail }` (string or array of `{ msg }` validation items), and
+ * falls back to the axios message ("Request failed with status code 422").
+ */
+export function extractApiError(err: any): string {
+  const data = err?.response?.data;
+  if (data) {
+    if (typeof data === "string") return data;
+    if (typeof data.error === "string" && data.error) return data.error;
+    if (typeof data.message === "string" && data.message) return data.message;
+    if (typeof data.detail === "string" && data.detail) return data.detail;
+    if (Array.isArray(data.detail) && data.detail.length > 0) {
+      return data.detail
+        .map((d: any) => (typeof d === "string" ? d : d?.msg))
+        .filter(Boolean)
+        .join(", ");
+    }
+  }
+  if (err?.message) return err.message;
+  return "An unexpected error occurred";
+}
+
 export function parseErrorMessage(error: any): string {
   if (typeof error === "string") return error;
   if (error?.response?.data?.detail) return error.response.data.detail;

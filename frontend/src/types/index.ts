@@ -216,6 +216,19 @@ export interface PaperTrade {
   closedAt?: string;
 }
 
+export interface Position {
+  symbol: string;
+  quantity: number;
+  avgPrice: number;
+}
+
+export interface Wallet {
+  balance: number;
+  startingBalance: number;
+  totalPnl: number;
+  positions: Position[];
+}
+
 export interface TradeStats {
   totalTrades: number;
   closedTrades: number;

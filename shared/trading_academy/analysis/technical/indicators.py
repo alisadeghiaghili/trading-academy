@@ -1,9 +1,44 @@
-"""Technical analysis indicators."""
+"""Technical analysis indicators.
+
+Implemented with pandas/numpy ONLY — the package imports without the
+TA-Lib C library installed. Wilder-style smoothing (RMA, the smoothing
+Wilder defined in his books and used by reference platforms) is used for
+RSI, ATR, ADX and Supertrend; SMA/EMA/MACD/Bollinger are unchanged.
+
+These are educational indicators, not production trading signals.
+"""
 
 import numpy as np
 import pandas as pd
 from typing import Optional, Tuple
-import talib
+
+
+def _wilder_smooth(series: pd.Series, period: int) -> pd.Series:
+    """Wilder's smoothing (Relative Moving Average, RMA).
+
+    Equivalent to an EMA with alpha = 1/period, seeded with the simple
+    average of the first ``period`` valid observations — the convention
+    used by Wilder's original books and by reference platforms. NaN inputs
+    are skipped (they do not advance the smoothing).
+    """
+    values = series.to_numpy(dtype=float)
+    out = np.full(values.shape, np.nan)
+    seed_sum = 0.0
+    seed_count = 0
+    prev = np.nan
+    for i, v in enumerate(values):
+        if np.isnan(v):
+            continue
+        if np.isnan(prev):
+            seed_sum += v
+            seed_count += 1
+            if seed_count == period:
+                prev = seed_sum / period
+                out[i] = prev
+            continue
+        prev = (prev * (period - 1) + v) / period
+        out[i] = prev
+    return pd.Series(out, index=series.index)
 
 
 def sma(series: pd.Series, period: int) -> pd.Series:
@@ -26,12 +61,26 @@ def wma(series: pd.Series, period: int) -> pd.Series:
 
 
 def rsi(series: pd.Series, period: int = 14) -> pd.Series:
-    """Relative Strength Index."""
+    """Relative Strength Index with Wilder smoothing.
+
+    Average gains/losses use Wilder's smoothing (EMA with alpha = 1/period,
+    seeded with the SMA of the first ``period`` values) so values match
+    reference platforms. The previous simple-moving-average version is gone.
+    A period with zero average losses yields 100 (no losses recorded).
+    """
     delta = series.diff()
-    gain = (delta.where(delta > 0, 0)).rolling(window=period).mean()
-    loss = (-delta.where(delta < 0, 0)).rolling(window=period).mean()
-    rs = gain / loss
-    return 100 - (100 / (1 + rs))
+    gain = delta.clip(lower=0.0)
+    loss = (-delta).clip(lower=0.0)
+
+    avg_gain = _wilder_smooth(gain, period)
+    avg_loss = _wilder_smooth(loss, period)
+
+    loss_safe = avg_loss.where(avg_loss != 0)
+    rs = avg_gain / loss_safe
+    rsi_value = 100.0 - (100.0 / (1.0 + rs))
+    # Zero-loss periods -> 100; warm-up periods stay NaN.
+    rsi_value = rsi_value.fillna(100.0).where(avg_gain.notna())
+    return rsi_value
 
 
 def macd(
@@ -68,12 +117,18 @@ def atr(
     close: pd.Series,
     period: int = 14
 ) -> pd.Series:
-    """Average True Range."""
+    """Average True Range with Wilder smoothing.
+
+    Uses Wilder's RMA (consistent with RSI/ADX/Supertrend in this module)
+    instead of the previous simple rolling mean, matching the standard
+    Wilder ATR definition.
+    """
+    prev_close = close.shift()
     tr1 = high - low
-    tr2 = (high - close.shift()).abs()
-    tr3 = (low - close.shift()).abs()
+    tr2 = (high - prev_close).abs()
+    tr3 = (low - prev_close).abs()
     tr = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
-    return tr.rolling(window=period).mean()
+    return _wilder_smooth(tr, period)
 
 
 def stochastic(
@@ -97,8 +152,35 @@ def adx(
     close: pd.Series,
     period: int = 14
 ) -> pd.Series:
-    """Average Directional Index."""
-    return pd.Series(talib.ADX(high.values, low.values, close.values, timeperiod=period), index=close.index)
+    """Average Directional Index (Wilder), pure pandas/numpy.
+
+    Replaces the previous TA-Lib binding (the only talib usage in the
+    package). Standard Wilder construction:
+      - +DM/-DM: directional moves, zeroed when the opposing move is larger.
+      - True range, +DM and -DM smoothed with Wilder's RMA.
+      - +DI = 100 * smoothed(+DM) / smoothed(TR); -DI likewise.
+      - DX = 100 * |+DI - -DI| / (+DI + -DI); ADX = Wilder smoothing of DX.
+    """
+    up = high.diff()
+    down = -low.diff()
+    plus_dm = pd.Series(np.where((up > down) & (up > 0), up, 0.0), index=high.index)
+    minus_dm = pd.Series(np.where((down > up) & (down > 0), down, 0.0), index=high.index)
+
+    prev_close = close.shift()
+    tr1 = high - low
+    tr2 = (high - prev_close).abs()
+    tr3 = (low - prev_close).abs()
+    tr = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
+
+    atr_smoothed = _wilder_smooth(tr, period)
+    plus_di = 100.0 * _wilder_smooth(plus_dm, period) / atr_smoothed
+    minus_di = 100.0 * _wilder_smooth(minus_dm, period) / atr_smoothed
+
+    di_sum = plus_di + minus_di
+    di_diff = (plus_di - minus_di).abs()
+    dx = 100.0 * di_diff / di_sum.where(di_sum != 0)
+
+    return _wilder_smooth(dx, period)
 
 
 def obv(close: pd.Series, volume: pd.Series) -> pd.Series:
@@ -150,29 +232,66 @@ def supertrend(
     period: int = 10,
     multiplier: float = 3.0
 ) -> Tuple[pd.Series, pd.Series]:
-    """Supertrend Indicator."""
+    """Supertrend indicator (standard algorithm).
+
+    - ATR bands around the midpoint (high + low) / 2; ATR via Wilder
+      smoothing (see :func:`atr`).
+    - Final bands ratchet with the trend:
+        final_upper = raw_upper if (raw_upper < prev_final_upper or
+                        prev_close > prev_final_upper) else prev_final_upper
+        final_lower = raw_lower if (raw_lower > prev_final_lower or
+                        prev_close < prev_final_lower) else prev_final_lower
+    - The trend flips when the close crosses the previous final band
+      (+1 up, -1 down); the supertrend line is the lower band in uptrends
+      and the upper band in downtrends. Values are NaN until the ATR
+      warm-up completes.
+    """
     atr_values = atr(high, low, close, period)
     hl2 = (high + low) / 2
 
-    upper = hl2 + (multiplier * atr_values)
-    lower = hl2 - (multiplier * atr_values)
+    raw_upper = hl2 + (multiplier * atr_values)
+    raw_lower = hl2 - (multiplier * atr_values)
 
-    supertrend = pd.Series(index=close.index, dtype=float)
-    direction = pd.Series(index=close.index, dtype=int)
+    n = len(close)
+    supertrend_values = np.full(n, np.nan)
+    direction_values = np.zeros(n, dtype=int)
 
-    for i in range(len(close)):
-        if i == 0:
-            supertrend.iloc[i] = lower.iloc[i]
-            direction.iloc[i] = 1
+    prev_upper = np.nan
+    prev_lower = np.nan
+    prev_trend = 0
+    prev_close_val = np.nan
+
+    for i in range(n):
+        ru = raw_upper.iloc[i]
+        rl = raw_lower.iloc[i]
+        c = close.iloc[i]
+        if np.isnan(ru) or np.isnan(rl) or np.isnan(c):
+            continue
+
+        if np.isnan(prev_upper):
+            final_upper = ru
+            final_lower = rl
+            trend = 1 if c >= hl2.iloc[i] else -1
         else:
-            if close.iloc[i] > supertrend.iloc[i-1]:
-                supertrend.iloc[i] = max(lower.iloc[i], supertrend.iloc[i-1])
-                direction.iloc[i] = 1
-            else:
-                supertrend.iloc[i] = min(upper.iloc[i], supertrend.iloc[i-1])
-                direction.iloc[i] = -1
+            final_upper = ru if (ru < prev_upper or prev_close_val > prev_upper) else prev_upper
+            final_lower = rl if (rl > prev_lower or prev_close_val < prev_lower) else prev_lower
+            trend = prev_trend
+            if c > prev_upper:
+                trend = 1
+            elif c < prev_lower:
+                trend = -1
 
-    return supertrend, direction
+        supertrend_values[i] = final_lower if trend == 1 else final_upper
+        direction_values[i] = trend
+
+        prev_upper = final_upper
+        prev_lower = final_lower
+        prev_trend = trend
+        prev_close_val = c
+
+    supertrend_series = pd.Series(supertrend_values, index=close.index)
+    direction_series = pd.Series(direction_values, index=close.index)
+    return supertrend_series, direction_series
 
 
 def donchian_channels(
@@ -260,10 +379,15 @@ def support_resistance(
     window: int = 20,
     min_touches: int = 2
 ) -> Tuple[list, list]:
-    """Detect support and resistance levels."""
-    # Simplified - find local highs/lows
-    highs = close.rolling(window=window, center=True).max() == close
-    lows = close.rolling(window=window, center=True).min() == close
+    """Detect support and resistance levels using past data only.
+
+    A bar counts as a local high/low when it is the extreme of the TRAILING
+    window of ``window`` bars ending at (and including) that bar — the
+    previous ``rolling(center=True)`` implementation looked into the future
+    and is gone.
+    """
+    highs = close.rolling(window=window, min_periods=window).max() == close
+    lows = close.rolling(window=window, min_periods=window).min() == close
 
     resistance_levels = close[highs].value_counts()
     support_levels = close[lows].value_counts()
@@ -296,10 +420,19 @@ def detect_engulfing(
     prev_open: pd.Series,
     prev_close: pd.Series
 ) -> pd.Series:
-    """Detect Bullish/Bearish Engulfing pattern."""
+    """Detect Bullish/Bearish Engulfing pattern.
+
+    Returns a pd.Series indexed like the input: 1 = bullish engulfing,
+    -1 = bearish engulfing, 0 = none. (Previously returned a raw
+    np.ndarray, which broke index alignment for callers.)
+    """
     bullish = (prev_close < prev_open) & (close > open_) & (close > prev_open) & (open_ < prev_close)
     bearish = (prev_close > prev_open) & (close < open_) & (close < prev_open) & (open_ > prev_close)
-    return np.where(bullish, 1, np.where(bearish, -1, 0))
+
+    result = pd.Series(0, index=close.index, dtype="int64")
+    result[bullish] = 1
+    result[bearish] = -1
+    return result
 
 
 def add_all_indicators(df: pd.DataFrame) -> pd.DataFrame:

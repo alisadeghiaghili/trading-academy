@@ -1,0 +1,14 @@
+# Trading Academy backend messages — German.
+msgid ""
+msgstr ""
+"Language: de\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+
+msgid "validation_error"
+msgstr "Die übermittelten Daten sind ungültig."
+
+msgid "database_error"
+msgstr "Ein Datenbankfehler ist aufgetreten. Bitte versuchen Sie es später erneut."
+
+msgid "invalid_token"
+msgstr "Ungültiges oder abgelaufenes Authentifizierungstoken."
